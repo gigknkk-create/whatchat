@@ -1120,9 +1120,10 @@ private fun MessageBubbleItem(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            if (bmp != null) {
+                            val currentBmp = bmp
+                            if (currentBmp != null) {
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = currentBmp.asImageBitmap(),
                                     contentDescription = att.fileName,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()

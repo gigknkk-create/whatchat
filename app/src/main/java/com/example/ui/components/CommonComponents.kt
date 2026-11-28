@@ -91,6 +91,7 @@ fun UserAvatar(
                 .background(bgColor),
             contentAlignment = Alignment.Center
         ) {
+            val currentBitmap = bitmap
             if (isSelfNotes) {
                 Icon(
                     imageVector = Icons.Filled.Bookmark,
@@ -98,9 +99,9 @@ fun UserAvatar(
                     tint = Color.White,
                     modifier = Modifier.size(size * 0.44f)
                 )
-            } else if (bitmap != null) {
+            } else if (currentBitmap != null) {
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
+                    bitmap = currentBitmap.asImageBitmap(),
                     contentDescription = "$displayName avatar",
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
