@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -346,7 +347,13 @@ class SecureChatViewModel(
         _selectedTab.value = MainTab.CHATS
         coordinator.setVisibleConversationId(conversationId)
         messagesJob?.cancel()
-        _activeMessages.value = UiState.Loading
+
+        val memoryCached = coordinator.localCache?.getMemoryMessages(currentUserId, conversationId)
+        _activeMessages.value = if (memoryCached != null) {
+            UiState.Success(memoryCached)
+        } else {
+            UiState.Loading
+        }
 
         val peerUidHint = (conversationItems.value as? UiState.Success)?.data
             ?.firstOrNull { it.conversation.id == conversationId }
@@ -360,6 +367,21 @@ class SecureChatViewModel(
         }
 
         messagesJob = viewModelScope.launch {
+            val initialLocal = if (memoryCached != null) {
+                memoryCached
+            } else {
+                withContext(Dispatchers.IO) {
+                    coordinator.localCache?.loadMessages(currentUserId, conversationId).orEmpty()
+                }.also { diskCached ->
+                    if (diskCached.isNotEmpty() && _activeMessages.value is UiState.Loading) {
+                        val pendingNow = _pendingMessages.value[conversationId].orEmpty()
+                        val existingIds = diskCached.mapTo(HashSet(diskCached.size)) { it.id }
+                        val extraPending = pendingNow.filterNot { existingIds.contains(it.id) }
+                        _activeMessages.value = UiState.Success(diskCached + extraPending)
+                    }
+                }
+            }
+
             val incrementalCache = HashMap<String, Pair<String, DecryptedMessage>>()
             val markedReadIds = HashSet<String>()
 
@@ -437,6 +459,7 @@ class SecureChatViewModel(
                         }
                         repository.e2ee.setLastCachedPreview(currentUserId, conversationId, preview)
                     }
+                    coordinator.localCache?.saveMessages(currentUserId, conversationId, decrypted)
                     UiState.Success(decrypted)
                 }
                 .retryWhen { cause, attempt ->
@@ -455,8 +478,15 @@ class SecureChatViewModel(
                     true
                 }
                 .flowOn(Dispatchers.Default)
+                .onStart {
+                    if (initialLocal.isNotEmpty()) {
+                        emit(UiState.Success(initialLocal))
+                    }
+                }
                 .catch { error ->
-                    emit(unwrapFirestoreFlowError(error, "Failed to load encrypted messages"))
+                    if (_activeMessages.value !is UiState.Success) {
+                        emit(unwrapFirestoreFlowError(error, "Failed to load encrypted messages"))
+                    }
                 }
 
             combine(decryptedServerFlow, _pendingMessages) { serverState, pendingMap ->

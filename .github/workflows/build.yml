@@ -52,9 +52,9 @@ jobs:
       - name: Copy & Rename APK
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/debug/app-debug.apk build-output/whatchat-v1.0.5.apk
-          sha256sum build-output/whatchat-v1.0.5.apk > build-output/whatchat-v1.0.5.apk.sha256
-          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.5.apk)"
+          cp app/build/outputs/apk/debug/app-debug.apk build-output/whatchat-v1.0.6.apk
+          sha256sum build-output/whatchat-v1.0.6.apk > build-output/whatchat-v1.0.6.apk.sha256
+          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.6.apk)"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -66,23 +66,23 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.5
-          name: "WhatChat v1.0.5 — WhatsApp-Smooth UI & Transitions"
+          tag_name: v1.0.6
+          name: "WhatChat v1.0.6 — Encrypted Local Storage & Larger Readable UI"
           body: |
-            ### WhatChat v1.0.5 — WhatsApp-Smooth UI & Transitions
+            ### WhatChat v1.0.6 — Encrypted Local Storage & Larger Readable UI
 
-            #### Improved in v1.0.5:
-            - **0ms Contact-to-Chat Opening:** Tapping any contact opens the chat screen immediately without waiting for Firestore round-trips.
-            - **WhatsApp-Style Slide Transitions:** Smooth horizontal slide + parallax fade when opening/closing chats, crossfade across tabs, and preserved chat list scroll position.
-            - **LRU Bitmap Cache + Off-Main-Thread Decoding:** Zero dropped frames while scrolling avatars and media bubbles.
+            #### Improved in v1.0.6:
+            - **Encrypted Local Storage (`LocalAppCacheStore`):** Persists user profile, contacts, peer avatars, chat preferences, conversations, and decrypted message history in `AndroidKeystoreVault` so cold launches and chat switches load in 0ms with zero loading spinners.
+            - **Larger, Comfortable Typography:** Increased font sizes across titles, chat previews, message bubbles (`16.5sp`), and labels for clearer readability.
+            - **Crisp Opaque WhatsApp Transitions:** Removed ghostly fade overlap on chat open/back and mushy crossfade on bottom tabs for snappy native feel.
 
             **SHA256 Checksum:**
             ```
-            $(cat build-output/whatchat-v1.0.5.apk.sha256)
+            $(cat build-output/whatchat-v1.0.6.apk.sha256)
             ```
           files: |
-            build-output/whatchat-v1.0.5.apk
-            build-output/whatchat-v1.0.5.apk.sha256
+            build-output/whatchat-v1.0.6.apk
+            build-output/whatchat-v1.0.6.apk.sha256
           draft: false
           prerelease: false
         env:

@@ -9,6 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -502,13 +503,8 @@ private fun AuthenticatedSecureChatHost(
                         val isExpandedDesktop = maxWidth >= 720.dp
 
                         val tabListContent: @Composable (Modifier) -> Unit = { contentMod ->
-                            Crossfade(
-                                targetState = selectedTab,
-                                animationSpec = tween(durationMillis = 160),
-                                label = "main_tab_crossfade",
-                                modifier = contentMod
-                            ) { currentTab ->
-                                when (currentTab) {
+                            Box(modifier = contentMod) {
+                                when (selectedTab) {
                                     MainTab.CHATS -> ChatListScreen(
                                         myProfile = myPublicProfile,
                                         conversationsState = conversationsState,
@@ -751,19 +747,21 @@ private fun AuthenticatedSecureChatHost(
                                 transitionSpec = {
                                     val easing = FastOutSlowInEasing
                                     if (targetState != null && initialState == null) {
-                                        // WhatsApp-style forward push into chat
-                                        (slideInHorizontally(tween(240, easing = easing)) { it } +
-                                            fadeIn(tween(180))) togetherWith
-                                            (slideOutHorizontally(tween(240, easing = easing)) { -it / 4 } +
-                                                fadeOut(tween(200)))
+                                        // Solid opaque WhatsApp slide-over forward
+                                        ContentTransform(
+                                            targetContentEnter = slideInHorizontally(tween(220, easing = easing)) { it },
+                                            initialContentExit = slideOutHorizontally(tween(220, easing = easing)) { -it / 5 },
+                                            targetContentZIndex = 1f
+                                        )
                                     } else if (targetState == null && initialState != null) {
-                                        // WhatsApp-style pop back to chat list
-                                        (slideInHorizontally(tween(240, easing = easing)) { -it / 4 } +
-                                            fadeIn(tween(180))) togetherWith
-                                            (slideOutHorizontally(tween(240, easing = easing)) { it } +
-                                                fadeOut(tween(200)))
+                                        // Solid opaque WhatsApp slide-back
+                                        ContentTransform(
+                                            targetContentEnter = slideInHorizontally(tween(220, easing = easing)) { -it / 5 },
+                                            initialContentExit = slideOutHorizontally(tween(220, easing = easing)) { it },
+                                            targetContentZIndex = 0f
+                                        )
                                     } else {
-                                        fadeIn(tween(160)) togetherWith fadeOut(tween(160))
+                                        fadeIn(tween(120)) togetherWith fadeOut(tween(120))
                                     }
                                 },
                                 label = "whatsapp_chat_navigation"

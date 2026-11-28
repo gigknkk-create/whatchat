@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import com.example.crypto.AndroidKeystoreVault
 import com.example.crypto.E2eeProtocolEngine
+import com.example.data.LocalAppCacheStore
 import com.example.data.SecureChatRepository
 import com.example.notifications.SecureNotificationHelper
 import com.example.session.SecureChatSessionCoordinator
@@ -19,6 +20,8 @@ import com.google.firebase.firestore.PersistentCacheSettings
 class SecureChatApplication : Application() {
 
     lateinit var e2ee: E2eeProtocolEngine
+        private set
+    lateinit var localCache: LocalAppCacheStore
         private set
     lateinit var repository: SecureChatRepository
         private set
@@ -48,6 +51,7 @@ class SecureChatApplication : Application() {
         val vault = AndroidKeystoreVault(this)
 
         e2ee = E2eeProtocolEngine(vault)
+        localCache = LocalAppCacheStore(vault)
         repository = SecureChatRepository(db = db, e2ee = e2ee)
         notificationHelper = SecureNotificationHelper(this)
         webRtcManager = WebRtcCallManager(this)
@@ -57,7 +61,8 @@ class SecureChatApplication : Application() {
             repository = repository,
             notificationHelper = notificationHelper,
             webRtcManager = webRtcManager,
-            callTonePlayer = callTonePlayer
+            callTonePlayer = callTonePlayer,
+            localCache = localCache
         )
     }
 }

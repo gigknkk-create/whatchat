@@ -17,6 +17,7 @@ import com.example.data.CallSession
 import com.example.data.ChatPreference
 import com.example.data.Conversation
 import com.example.data.EncryptedMessage
+import com.example.data.LocalAppCacheStore
 import com.example.data.MessagePayload
 import com.example.data.PublicProfile
 import com.example.data.SecureChatRepository
@@ -118,7 +119,8 @@ class SecureChatSessionCoordinator(
     val notificationHelper: SecureNotificationHelper,
     val webRtcManager: WebRtcCallManager,
     val callTonePlayer: CallTonePlayer,
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth = Firebase.auth,
+    val localCache: LocalAppCacheStore? = null
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -397,6 +399,40 @@ class SecureChatSessionCoordinator(
 
         userSessionJob = scope.launch {
             launch {
+                val cache = localCache
+                if (cache != null) {
+                    val snap = withContext(Dispatchers.IO) {
+                        CachedStartupSnapshot(
+                            userPrivate = cache.loadUserPrivate(uid),
+                            myProfile = cache.loadMyProfile(uid),
+                            profiles = cache.loadProfileCache(uid),
+                            contacts = cache.loadContacts(uid),
+                            prefs = cache.loadChatPreferences(uid),
+                            convs = cache.loadConversations(uid)
+                        )
+                    }
+                    if (snap.profiles.isNotEmpty()) {
+                        _profileCache.update { snap.profiles + it }
+                    }
+                    if (snap.myProfile != null && _myPublicProfile.value == null) {
+                        _myPublicProfile.value = snap.myProfile
+                    }
+                    if (snap.contacts.isNotEmpty() && _contacts.value.isEmpty()) {
+                        _contacts.value = snap.contacts
+                    }
+                    if (snap.prefs.isNotEmpty() && _chatPreferences.value.isEmpty()) {
+                        _chatPreferences.value = snap.prefs
+                    }
+                    if (snap.convs.isNotEmpty() && _rawConversations.value is UiState.Loading) {
+                        _rawConversations.value = UiState.Success(snap.convs)
+                    }
+                    if (snap.userPrivate != null && _userPrivateState.value is UiState.Loading) {
+                        _userPrivateState.value = UiState.Success(snap.userPrivate)
+                    }
+                }
+            }
+
+            launch {
                 _localIdentity.value = withContext(Dispatchers.IO) {
                     runCatching { repository.e2ee.getOrCreateLocalIdentity(uid) }.getOrNull()
                 }
@@ -417,10 +453,15 @@ class SecureChatSessionCoordinator(
                 repository.observeUserPrivate(uid)
                     .retryWithBackoff("observeUserPrivate")
                     .catch { err ->
-                        _userPrivateState.value = unwrapFirestoreFlowError(err, "Failed to load account profile")
+                        if (_userPrivateState.value !is UiState.Success) {
+                            _userPrivateState.value = unwrapFirestoreFlowError(err, "Failed to load account profile")
+                        }
                     }
                     .collect { profile ->
                         _userPrivateState.value = UiState.Success(profile)
+                        if (profile != null) {
+                            localCache?.saveUserPrivate(uid, profile)
+                        }
                     }
             }
 
@@ -428,7 +469,12 @@ class SecureChatSessionCoordinator(
                 repository.observePublicProfile(uid)
                     .retryWithBackoff("observePublicProfile")
                     .catch { err -> unwrapFirestoreFlowError<PublicProfile?>(err, "Failed to observe profile") }
-                    .collect { profile -> _myPublicProfile.value = profile }
+                    .collect { profile ->
+                        _myPublicProfile.value = profile
+                        if (profile != null) {
+                            localCache?.saveMyProfile(uid, profile)
+                        }
+                    }
             }
 
             launch {
@@ -437,6 +483,7 @@ class SecureChatSessionCoordinator(
                     .catch { err -> unwrapFirestoreFlowError<List<UserContact>>(err, "Failed to observe contacts") }
                     .collect { list ->
                         _contacts.value = list
+                        localCache?.saveContacts(uid, list)
                         list.forEach { contact ->
                             if (contact.contactUid.isNotBlank() && contact.contactUid != uid) {
                                 fetchPeerProfileIfNeeded(contact.contactUid)
@@ -476,17 +523,23 @@ class SecureChatSessionCoordinator(
                 repository.observeChatPreferences(uid)
                     .retryWithBackoff("observeChatPreferences")
                     .catch { err -> unwrapFirestoreFlowError<Map<String, ChatPreference>>(err, "Failed to load preferences") }
-                    .collect { _chatPreferences.value = it }
+                    .collect { prefsMap ->
+                        _chatPreferences.value = prefsMap
+                        localCache?.saveChatPreferences(uid, prefsMap)
+                    }
             }
 
             launch {
                 repository.observeConversations(uid)
                     .retryWithBackoff("observeConversations")
                     .catch { err ->
-                        _rawConversations.value = unwrapFirestoreFlowError(err, "Failed to load conversations")
+                        if (_rawConversations.value !is UiState.Success) {
+                            _rawConversations.value = unwrapFirestoreFlowError(err, "Failed to load conversations")
+                        }
                     }
                     .collect { list ->
                         _rawConversations.value = UiState.Success(list)
+                        localCache?.saveConversations(uid, list)
                         handleConversationUpdates(uid, list)
                     }
             }
@@ -521,6 +574,15 @@ class SecureChatSessionCoordinator(
         val blockedList: List<BlockedUser>,
         val trustedReady: Boolean,
         val blockedReady: Boolean
+    )
+
+    private data class CachedStartupSnapshot(
+        val userPrivate: UserPrivate?,
+        val myProfile: PublicProfile?,
+        val profiles: Map<String, PublicProfile>,
+        val contacts: List<UserContact>,
+        val prefs: Map<String, ChatPreference>,
+        val convs: List<Conversation>
     )
 
     // -------------------------------------------------------------------------
@@ -1381,7 +1443,11 @@ class SecureChatSessionCoordinator(
     // -------------------------------------------------------------------------
 
     fun cacheProfile(profile: PublicProfile) {
-        _profileCache.update { it + (profile.userId to profile) }
+        _profileCache.update { updated ->
+            (updated + (profile.userId to profile)).also { map ->
+                activeUserUid?.let { localCache?.saveProfileCache(it, map) }
+            }
+        }
     }
 
     fun fetchPeerProfileIfNeeded(peerUid: String) {
@@ -1390,10 +1456,15 @@ class SecureChatSessionCoordinator(
         observedPeerProfileJobs.computeIfAbsent(peerUid) {
             scope.launch(Dispatchers.IO) {
                 repository.observePublicProfile(peerUid)
+                    .retryWithBackoff("observePeerProfile")
                     .catch { }
                     .collect { profile ->
                         if (profile != null) {
-                            _profileCache.update { it + (peerUid to profile) }
+                            _profileCache.update { updated ->
+                                (updated + (peerUid to profile)).also { map ->
+                                    localCache?.saveProfileCache(uid, map)
+                                }
+                            }
                         }
                     }
             }
@@ -1426,6 +1497,7 @@ class SecureChatSessionCoordinator(
         cleanupActiveCallResources()
         _activeCall.value = null
         _incomingCall.value = null
+        localCache?.clearMemory(uid)
         repository.clearSessionCaches(uid)
         repository.updatePresence(false)
         SecureBackgroundService.stop(appContext)

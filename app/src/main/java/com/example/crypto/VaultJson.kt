@@ -40,12 +40,30 @@ class VaultJsonObject(raw: String? = null) {
         }
     }
 
+    fun optInt(key: String, fallback: Int = 0): Int {
+        val v = map[key] ?: return fallback
+        return when (v) {
+            is Number -> v.toInt()
+            is String -> v.toIntOrNull() ?: fallback
+            else -> fallback
+        }
+    }
+
     fun getLong(key: String): Long {
         val v = map[key] ?: throw NoSuchElementException("Missing key: $key")
         return when (v) {
             is Number -> v.toLong()
             is String -> v.toLong()
             else -> throw IllegalArgumentException("Not a long for $key")
+        }
+    }
+
+    fun optLong(key: String, fallback: Long = 0L): Long {
+        val v = map[key] ?: return fallback
+        return when (v) {
+            is Number -> v.toLong()
+            is String -> v.toLongOrNull() ?: fallback
+            else -> fallback
         }
     }
 
@@ -86,6 +104,9 @@ class VaultJsonArray {
 
     fun getString(index: Int): String =
         list[index]?.toString() ?: throw IndexOutOfBoundsException("Null at $index")
+
+    fun optJSONObject(index: Int): VaultJsonObject? =
+        list.getOrNull(index) as? VaultJsonObject
 
     internal fun items(): List<Any?> = list
 

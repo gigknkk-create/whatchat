@@ -332,29 +332,29 @@ fun ChatListScreen(
                             } else {
                                 item.peerProfile?.displayName ?: "Contact"
                             }
-                            Column(modifier = Modifier.animateItem()) {
+                            Column {
                                 Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
-                                        else Color.Transparent
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            if (isSelected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                            else Color.Transparent
+                                        )
+                                        .combinedClickable(
+                                            onClick = { onSelectConversation(item.conversation.id) },
+                                            onLongClick = { actionTarget = item }
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 13.dp)
+                                        .testTag("chat_item_${item.conversation.id}"),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    UserAvatar(
+                                        displayName = title,
+                                        avatarBase64 = item.peerProfile?.avatarBase64,
+                                        size = 54.dp,
+                                        online = item.peerProfile.isEffectivelyOnline(presenceNowMillis),
+                                        isSelfNotes = item.isSelfNotes
                                     )
-                                    .combinedClickable(
-                                        onClick = { onSelectConversation(item.conversation.id) },
-                                        onLongClick = { actionTarget = item }
-                                    )
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                    .testTag("chat_item_${item.conversation.id}"),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                UserAvatar(
-                                    displayName = title,
-                                    avatarBase64 = item.peerProfile?.avatarBase64,
-                                    size = 52.dp,
-                                    online = item.peerProfile.isEffectivelyOnline(presenceNowMillis),
-                                    isSelfNotes = item.isSelfNotes
-                                )
                                 Spacer(Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(
