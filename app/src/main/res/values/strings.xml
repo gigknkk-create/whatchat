@@ -14,7 +14,7 @@
     <string name="setup_profile_subtitle">Choose your handle and avatar to get started securely.</string>
     <string name="search_chats_hint">Search messages &amp; chats</string>
     <string name="search_username_hint">Search @handle to message</string>
-    <string name="message_input_hint">Type an encrypted message...</string>
+    <string name="message_input_hint">Message</string>
     <string name="empty_chats_title">No conversations yet</string>
     <string name="empty_chats_subtitle">Start a private chat or save notes to yourself.</string>
     <string name="empty_calls_title">No call logs</string>

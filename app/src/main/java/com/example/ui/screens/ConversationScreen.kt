@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,6 +35,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
@@ -88,7 +90,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -97,6 +101,8 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.SentimentSatisfied
 import com.example.R
 import com.example.data.AttachmentMeta
 import com.example.data.ConversationListItem
@@ -290,6 +296,11 @@ fun ConversationScreen(
             },
             onToggleBlock = onToggleBlock,
             onOpenAttachmentSheet = { showAttachmentSheet = true },
+            onOpenQuickCamera = {
+                photoPicker.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            },
             onTypingChanged = onTypingChanged,
             onSendMessage = onSendMessage,
             onEditMessage = onEditMessage
@@ -799,6 +810,7 @@ private fun IsolatedMessageComposer(
     onClearReplyEdit: () -> Unit,
     onToggleBlock: () -> Unit,
     onOpenAttachmentSheet: () -> Unit,
+    onOpenQuickCamera: () -> Unit,
     onTypingChanged: (Boolean) -> Unit,
     onSendMessage: (String, DecryptedMessage?) -> Unit,
     onEditMessage: (DecryptedMessage, String) -> Unit
@@ -876,65 +888,121 @@ private fun IsolatedMessageComposer(
                 }
             }
         } else {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            val darkTheme = isSystemInDarkTheme()
+            val pillColor = if (darkTheme) Color(0xFF1F2C34) else Color.White
+            val iconTint = if (darkTheme) Color(0xFF8696A0) else Color(0xFF54656F)
+            val fabColor = if (darkTheme) Color(0xFF21C063) else Color(0xFF00A884)
+            val fabIconTint = if (darkTheme) Color(0xFF0B141A) else Color.White
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 6.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.Bottom
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(
-                    onClick = { showEmojiPicker = !showEmojiPicker },
-                    modifier = Modifier.testTag("emoji_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.EmojiEmotions,
-                        contentDescription = "Emoji",
-                        tint = if (showEmojiPicker) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                IconButton(
-                    onClick = onOpenAttachmentSheet,
-                    modifier = Modifier.testTag("attach_media_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.AttachFile,
-                        contentDescription = "Attach",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                OutlinedTextField(
-                    value = messageText,
-                    onValueChange = { next ->
-                        val wasBlank = messageText.isBlank()
-                        val nowBlank = next.isBlank()
-                        messageText = next
-                        if (!nowBlank || !wasBlank) {
-                            onTypingChanged(!nowBlank)
-                        }
-                    },
-                    placeholder = { Text(stringResource(R.string.message_input_hint)) },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedBorderColor = Color.Transparent
-                    ),
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = pillColor,
+                    shadowElevation = if (darkTheme) 0.dp else 1.5.dp,
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("message_input_field")
-                )
+                        .defaultMinSize(minHeight = 48.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        IconButton(
+                            onClick = { showEmojiPicker = !showEmojiPicker },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .testTag("emoji_toggle_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.SentimentSatisfied,
+                                contentDescription = "Emoji",
+                                tint = if (showEmojiPicker) MaterialTheme.colorScheme.primary else iconTint,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
 
-                Spacer(Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .align(Alignment.CenterVertically)
+                                .padding(horizontal = 4.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (messageText.isEmpty()) {
+                                Text(
+                                    text = stringResource(R.string.message_input_hint),
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                                    color = iconTint
+                                )
+                            }
+                            BasicTextField(
+                                value = messageText,
+                                onValueChange = { next ->
+                                    val wasBlank = messageText.isBlank()
+                                    val nowBlank = next.isBlank()
+                                    messageText = next
+                                    if (!nowBlank || !wasBlank) {
+                                        onTypingChanged(!nowBlank)
+                                    }
+                                },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 17.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                ),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                maxLines = 5,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("message_input_field")
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onOpenAttachmentSheet,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("attach_media_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AttachFile,
+                                contentDescription = "Attach",
+                                tint = iconTint,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .rotate(45f)
+                            )
+                        }
+
+                        AnimatedVisibility(visible = !hasSendableText) {
+                            IconButton(
+                                onClick = onOpenQuickCamera,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("quick_camera_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = "Photo",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = fabColor,
+                    shadowElevation = 2.dp,
                     modifier = Modifier
                         .size(48.dp)
                         .clickable {
@@ -961,7 +1029,7 @@ private fun IsolatedMessageComposer(
                         Icon(
                             imageVector = if (hasSendableText) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
                             contentDescription = if (hasSendableText) "Send" else "Record Voice Note",
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = fabIconTint,
                             modifier = Modifier.size(22.dp)
                         )
                     }

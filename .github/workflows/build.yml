@@ -52,9 +52,9 @@ jobs:
       - name: Copy & Rename APK
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/debug/app-debug.apk build-output/whatchat-v1.0.6.apk
-          sha256sum build-output/whatchat-v1.0.6.apk > build-output/whatchat-v1.0.6.apk.sha256
-          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.6.apk)"
+          cp app/build/outputs/apk/debug/app-debug.apk build-output/whatchat-v1.0.7.apk
+          sha256sum build-output/whatchat-v1.0.7.apk > build-output/whatchat-v1.0.7.apk.sha256
+          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.7.apk)"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -66,23 +66,21 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.6
-          name: "WhatChat v1.0.6 — Encrypted Local Storage & Larger Readable UI"
+          tag_name: v1.0.7
+          name: "WhatChat v1.0.7 — Authentic WhatsApp Input Bar"
           body: |
-            ### WhatChat v1.0.6 — Encrypted Local Storage & Larger Readable UI
+            ### WhatChat v1.0.7 — Authentic WhatsApp Input Bar
 
-            #### Improved in v1.0.6:
-            - **Encrypted Local Storage (`LocalAppCacheStore`):** Persists user profile, contacts, peer avatars, chat preferences, conversations, and decrypted message history in `AndroidKeystoreVault` so cold launches and chat switches load in 0ms with zero loading spinners.
-            - **Larger, Comfortable Typography:** Increased font sizes across titles, chat previews, message bubbles (`16.5sp`), and labels for clearer readability.
-            - **Crisp Opaque WhatsApp Transitions:** Removed ghostly fade overlap on chat open/back and mushy crossfade on bottom tabs for snappy native feel.
+            #### Improved in v1.0.7:
+            - **WhatsApp-Style Floating Message Input Pill:** Redesigned the bottom composer with the compact `#1F2C34` floating pill (Emoji, `Message` BasicTextField, rotated paperclip Attach, Camera photo shortcut) and separate emerald Mic/Send circle button.
 
             **SHA256 Checksum:**
             ```
-            $(cat build-output/whatchat-v1.0.6.apk.sha256)
+            $(cat build-output/whatchat-v1.0.7.apk.sha256)
             ```
           files: |
-            build-output/whatchat-v1.0.6.apk
-            build-output/whatchat-v1.0.6.apk.sha256
+            build-output/whatchat-v1.0.7.apk
+            build-output/whatchat-v1.0.7.apk.sha256
           draft: false
           prerelease: false
         env:
