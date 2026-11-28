@@ -73,6 +73,8 @@ import com.example.data.UiState
 import com.example.notifications.SecureNotificationHelper
 import com.example.service.SecureBackgroundService
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.InAppUpdateDialogHost
+import com.example.update.AppUpdateManager
 import com.example.ui.screens.ActiveCallScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CallHistoryScreen
@@ -105,12 +107,17 @@ fun SecureChatApp(
     onConsumeLaunchEvent: () -> Unit = {},
     auth: FirebaseAuth = Firebase.auth
 ) {
+    LaunchedEffect(Unit) {
+        AppUpdateManager.checkForUpdates(manual = false)
+    }
+
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
     val user = currentUser
 
     if (user == null) {
         SecureChatTheme {
             AuthScreen(onAuthSuccess = {})
+            InAppUpdateDialogHost()
         }
     } else {
         key(user.uid) {
@@ -121,6 +128,7 @@ fun SecureChatApp(
                 launchEvent = launchEvent,
                 onConsumeLaunchEvent = onConsumeLaunchEvent
             )
+            InAppUpdateDialogHost()
         }
     }
 }
