@@ -64,3 +64,4 @@ val ReadReceiptDoubleCheck = Color(0xFF53BDEB) // Iconic vibrant cyan read ticks
 val SentCheckGray = Color(0xFF8696A0)
 val OnlineGreen = Color(0xFF00D26A)
 val ErrorCrimson = Color(0xFFEA4335)
+val ErrorCrimsonLight = ErrorCrimson
