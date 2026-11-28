@@ -58,6 +58,10 @@ class SecureChatRepository(
         e2ee.clearMemoryCaches(uid)
     }
 
+    suspend fun refreshNetworkConnection() {
+        runCatching { db.enableNetwork().await() }
+    }
+
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")

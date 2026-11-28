@@ -52,9 +52,9 @@ jobs:
       - name: Copy & Rename APK
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/debug/app-debug.apk build-output/whatchat-v1.0.3.apk
-          sha256sum build-output/whatchat-v1.0.3.apk > build-output/whatchat-v1.0.3.apk.sha256
-          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.3.apk)"
+          cp app/build/outputs/apk/debug/app-debug.apk build-output/whatchat-v1.0.4.apk
+          sha256sum build-output/whatchat-v1.0.4.apk > build-output/whatchat-v1.0.4.apk.sha256
+          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.4.apk)"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -66,23 +66,24 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.3
-          name: "WhatChat v1.0.3 — In-App Self-Updater"
+          tag_name: v1.0.4
+          name: "WhatChat v1.0.4 — Smooth Connectivity & Call Reliability"
           body: |
-            ### WhatChat v1.0.3 — In-App Self-Updater
+            ### WhatChat v1.0.4 — Smooth Connectivity & Call Reliability
 
-            #### New in v1.0.3:
-            - **Automatic In-App Update Prompt:** Checks `apps.json` on launch and prompts users with a 1-tap **Update Now** dialog when a newer version is published.
-            - **Verified Download & Install:** Downloads the APK with live progress, verifies SHA-256 integrity, and launches Android's package installer via FileProvider.
-            - **Manual Check in Settings:** Added **App Updates → Check for updates** in Settings.
+            #### Fixed in v1.0.4:
+            - **Zero Duplicate Calls:** Added atomic single-flight outgoing call lock, instant Ringing UI on first tap, 45s auto ring timeout, and stale call cleanup so rapid taps or reconnects never place 4x calls.
+            - **Auto-Recovering Connectivity:** Added exponential-backoff retry on all Firestore streams, `ConnectivityManager` auto-reconnect on network switches, explicit offline persistence cache, and Retry/Sign Out recovery UI.
+            - **Instant Auth Buttons:** Removed the 3.5s blocking delay on Login/Guest buttons during startup auto-check.
+            - **Background WebRTC Warmup:** Pre-warms WebRTC factory off the main thread so calls start instantly without UI freeze.
 
             **SHA256 Checksum:**
             ```
-            $(cat build-output/whatchat-v1.0.3.apk.sha256)
+            $(cat build-output/whatchat-v1.0.4.apk.sha256)
             ```
           files: |
-            build-output/whatchat-v1.0.3.apk
-            build-output/whatchat-v1.0.3.apk.sha256
+            build-output/whatchat-v1.0.4.apk
+            build-output/whatchat-v1.0.4.apk.sha256
           draft: false
           prerelease: false
         env:

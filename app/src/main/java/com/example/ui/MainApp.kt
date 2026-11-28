@@ -8,12 +8,18 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
@@ -27,6 +33,7 @@ import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,10 +41,13 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -199,6 +210,7 @@ private fun AuthenticatedSecureChatHost(
     val canStartInstantVoiceWithPeer by viewModel.canStartInstantVoiceWithPeer.collectAsStateWithLifecycle()
     val presenceClockMillis by viewModel.presenceClockMillis.collectAsStateWithLifecycle()
     val isBackgroundServiceRunning by viewModel.isBackgroundServiceRunning.collectAsStateWithLifecycle()
+    val isNetworkAvailable by viewModel.isNetworkAvailable.collectAsStateWithLifecycle()
     val callHistory by viewModel.callHistory.collectAsStateWithLifecycle()
     val activeCall by viewModel.activeCall.collectAsStateWithLifecycle()
     val incomingCall by viewModel.incomingCall.collectAsStateWithLifecycle()
@@ -279,19 +291,23 @@ private fun AuthenticatedSecureChatHost(
     }
 
     val runCallWithPermissions: (Boolean, () -> Unit) -> Unit = { isVideo, action ->
-        val required = if (isVideo) {
-            arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        if (activeCall != null || pendingCallAction != null) {
+            // Ignore duplicate taps while call is active/starting or permission prompt is open
         } else {
-            arrayOf(Manifest.permission.RECORD_AUDIO)
-        }
-        val allGranted = required.all {
-            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-        }
-        if (allGranted) {
-            action()
-        } else {
-            pendingCallAction = isVideo to action
-            callPermissionLauncher.launch(required)
+            val required = if (isVideo) {
+                arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+            } else {
+                arrayOf(Manifest.permission.RECORD_AUDIO)
+            }
+            val allGranted = required.all {
+                ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (allGranted) {
+                action()
+            } else {
+                pendingCallAction = isVideo to action
+                callPermissionLauncher.launch(required)
+            }
         }
     }
 
@@ -342,27 +358,88 @@ private fun AuthenticatedSecureChatHost(
     SecureChatTheme(themeMode = themeMode) {
         when (val privState = userPrivateState) {
             is UiState.Loading -> {
+                var showSlowHint by remember { mutableStateOf(false) }
+                LaunchedEffect(privState) {
+                    showSlowHint = false
+                    delay(5000L)
+                    showSlowHint = true
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background),
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    CircularProgressIndicator()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        CircularProgressIndicator()
+                        if (showSlowHint || !isNetworkAvailable) {
+                            Text(
+                                text = if (!isNetworkAvailable) {
+                                    "Waiting for internet connection..."
+                                } else {
+                                    "Taking longer than usual to sync..."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                OutlinedButton(onClick = { viewModel.retryConnection() }) {
+                                    Text("Retry")
+                                }
+                                TextButton(
+                                    onClick = {
+                                        performSecureSignOut(
+                                            credentialManager = credentialManager,
+                                            scope = scope,
+                                            beforeSignOut = { viewModel.prepareForSignOut() }
+                                        )
+                                    }
+                                ) {
+                                    Text("Sign Out")
+                                }
+                            }
+                        }
+                    }
                 }
             }
             is UiState.Error -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background),
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    EmptyStateView(
-                        icon = Icons.Filled.Lock,
-                        title = "Unable to connect",
-                        subtitle = privState.message
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        EmptyStateView(
+                            icon = Icons.Filled.Lock,
+                            title = "Unable to connect",
+                            subtitle = privState.message
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Button(onClick = { viewModel.retryConnection() }) {
+                                Text("Retry Connection")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    performSecureSignOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        beforeSignOut = { viewModel.prepareForSignOut() }
+                                    )
+                                }
+                            ) {
+                                Text("Sign Out")
+                            }
+                        }
+                    }
                 }
             }
             is UiState.Success -> {
@@ -810,6 +887,25 @@ private fun AuthenticatedSecureChatHost(
                                 },
                                 onDismiss = { forwardMessageTarget = null }
                             )
+                        }
+
+                        if (!isNetworkAvailable && activeCall == null && incomingCall == null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = MaterialTheme.shapes.large,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .statusBarsPadding()
+                                    .padding(top = 8.dp)
+                            ) {
+                                Text(
+                                    text = "Offline — reconnecting automatically...",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                )
+                            }
                         }
                     }
                 }

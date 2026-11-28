@@ -94,7 +94,7 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isLoading by remember { mutableStateOf(false) }
-    var isAutoChecking by remember { mutableStateOf(true) }
+    var autoCheckCancelled by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var showEmailForm by remember { mutableStateOf(false) }
     var isSignUp by remember { mutableStateOf(false) }
@@ -108,12 +108,11 @@ fun AuthScreen(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
-                isAutoChecking = false
-                onAuthSuccess()
+                if (!autoCheckCancelled) {
+                    onAuthSuccess()
+                }
             },
-            onUnauthenticated = {
-                isAutoChecking = false
-            },
+            onUnauthenticated = {},
             scope = scope
         )
     }
@@ -249,6 +248,7 @@ fun AuthScreen(
                     // Google Sign-In Button
                     Button(
                         onClick = {
+                            autoCheckCancelled = true
                             errorMessage = null
                             isLoading = true
                             onGoogleSignInClicked(
@@ -268,7 +268,7 @@ fun AuthScreen(
                                 }
                             )
                         },
-                        enabled = !isLoading && !isAutoChecking,
+                        enabled = !isLoading,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -301,6 +301,7 @@ fun AuthScreen(
                     // Instant Guest Mode Button (Zero Configuration - Always Works!)
                     OutlinedButton(
                         onClick = {
+                            autoCheckCancelled = true
                             errorMessage = null
                             isLoading = true
                             signInAsGuest(
@@ -315,7 +316,7 @@ fun AuthScreen(
                                 scope = scope
                             )
                         },
-                        enabled = !isLoading && !isAutoChecking,
+                        enabled = !isLoading,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = Color(0xFF00A884)

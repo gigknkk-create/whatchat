@@ -9,6 +9,8 @@ import com.example.session.SecureChatSessionCoordinator
 import com.example.webrtc.CallTonePlayer
 import com.example.webrtc.WebRtcCallManager
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.PersistentCacheSettings
 
 /**
  * Single-process Application container holding shared E2EE, repository, notification,
@@ -32,7 +34,17 @@ class SecureChatApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         val databaseId = getString(R.string.firestore_database_id)
-        val db = FirebaseFirestore.getInstance(databaseId)
+        val db = FirebaseFirestore.getInstance(databaseId).apply {
+            runCatching {
+                firestoreSettings = FirebaseFirestoreSettings.Builder()
+                    .setLocalCacheSettings(
+                        PersistentCacheSettings.newBuilder()
+                            .setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                            .build()
+                    )
+                    .build()
+            }
+        }
         val vault = AndroidKeystoreVault(this)
 
         e2ee = E2eeProtocolEngine(vault)

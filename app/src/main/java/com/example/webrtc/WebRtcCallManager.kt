@@ -10,10 +10,12 @@ import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.Camera1Enumerator
@@ -144,28 +146,37 @@ class WebRtcCallManager(context: Context) {
     }
 
     /**
+     * Pre-warms native WebRTC factory off the main thread so first call connects instantaneously.
+     */
+    suspend fun warmUpFactory() {
+        withContext(Dispatchers.Default) {
+            runCatching { ensureFactory() }
+        }
+    }
+
+    /**
      * Starts an outgoing WebRTC call, creates local audio/video tracks, and generates a real SDP Offer.
      */
     suspend fun createOutgoingOffer(
         isVideo: Boolean,
         speakerDefault: Boolean = isVideo,
         onLocalIceCandidate: (IceCandidate) -> Unit
-    ): Result<String> {
-        return try {
+    ): Result<String> = withContext(Dispatchers.Default) {
+        try {
             closeSessionOnly()
             configureAudioForCall(speakerOn = speakerDefault)
             _iceConnectionState.value = "Ringing..."
 
             val pc = createPeerConnectionInternal(onLocalIceCandidate)
-                ?: return Result.failure(IllegalStateException("Could not initialize WebRTC peer connection."))
+                ?: return@withContext Result.failure(IllegalStateException("Could not initialize WebRTC peer connection."))
             attachLocalMediaTracks(pc, isVideo = isVideo)
 
             val constraints = buildSdpConstraints(isVideo)
             val offer = createOfferSuspend(pc, constraints)
-                ?: return Result.failure(IllegalStateException("Failed to create WebRTC offer."))
+                ?: return@withContext Result.failure(IllegalStateException("Failed to create WebRTC offer."))
             val setLocalOk = setLocalDescriptionSuspend(pc, offer)
             if (!setLocalOk) {
-                return Result.failure(IllegalStateException("Failed to set local SDP offer."))
+                return@withContext Result.failure(IllegalStateException("Failed to set local SDP offer."))
             }
             Result.success(offer.description)
         } catch (e: Exception) {
@@ -201,30 +212,30 @@ class WebRtcCallManager(context: Context) {
         isVideo: Boolean,
         speakerDefault: Boolean = isVideo,
         onLocalIceCandidate: (IceCandidate) -> Unit
-    ): Result<String> {
-        return try {
+    ): Result<String> = withContext(Dispatchers.Default) {
+        try {
             closeSessionOnly()
             configureAudioForCall(speakerOn = speakerDefault)
             _iceConnectionState.value = "Connecting media..."
 
             val pc = createPeerConnectionInternal(onLocalIceCandidate)
-                ?: return Result.failure(IllegalStateException("Could not initialize WebRTC peer connection."))
+                ?: return@withContext Result.failure(IllegalStateException("Could not initialize WebRTC peer connection."))
             attachLocalMediaTracks(pc, isVideo = isVideo)
 
             val remoteOffer = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
             val setRemoteOk = setRemoteDescriptionSuspend(pc, remoteOffer)
             if (!setRemoteOk) {
-                return Result.failure(IllegalStateException("Failed to apply incoming SDP offer."))
+                return@withContext Result.failure(IllegalStateException("Failed to apply incoming SDP offer."))
             }
             isRemoteDescriptionSet.set(true)
             flushPendingIceCandidates(pc)
 
             val constraints = buildSdpConstraints(isVideo)
             val answer = createAnswerSuspend(pc, constraints)
-                ?: return Result.failure(IllegalStateException("Failed to create WebRTC answer."))
+                ?: return@withContext Result.failure(IllegalStateException("Failed to create WebRTC answer."))
             val setLocalOk = setLocalDescriptionSuspend(pc, answer)
             if (!setLocalOk) {
-                return Result.failure(IllegalStateException("Failed to set local SDP answer."))
+                return@withContext Result.failure(IllegalStateException("Failed to set local SDP answer."))
             }
             Result.success(answer.description)
         } catch (e: Exception) {

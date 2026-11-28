@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -97,6 +98,7 @@ class SecureChatViewModel(
     val profileCache: StateFlow<Map<String, PublicProfile>> = coordinator.profileCache
     val presenceClockMillis: StateFlow<Long> = coordinator.presenceClockMillis
     val isBackgroundServiceRunning: StateFlow<Boolean> = coordinator.isBackgroundServiceRunning
+    val isNetworkAvailable: StateFlow<Boolean> = coordinator.isNetworkAvailable
 
     // Attachment decrypted cache & transfer progress
     private val _decryptedMediaCache = MutableStateFlow<Map<String, ByteArray>>(emptyMap())
@@ -272,6 +274,10 @@ class SecureChatViewModel(
         SecureBackgroundService.start(appContext)
     }
 
+    fun retryConnection() {
+        coordinator.retryConnection()
+    }
+
     fun setInstantVoiceAccess(peerUid: String, enabled: Boolean) {
         if (peerUid == currentUserId) return
         viewModelScope.launch {
@@ -429,6 +435,21 @@ class SecureChatViewModel(
                         repository.e2ee.setLastCachedPreview(currentUserId, conversationId, preview)
                     }
                     UiState.Success(decrypted)
+                }
+                .retryWhen { cause, attempt ->
+                    val firestoreError = generateSequence(cause) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && cause is CancellationException) return@retryWhen false
+                    val code = firestoreError?.code
+                    if ((code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+                            code == FirebaseFirestoreException.Code.INVALID_ARGUMENT) && attempt >= 1L
+                    ) {
+                        return@retryWhen false
+                    }
+                    val backoffMs = (1_000L shl attempt.toInt().coerceAtMost(4)).coerceAtMost(15_000L)
+                    delay(backoffMs)
+                    true
                 }
                 .flowOn(Dispatchers.Default)
                 .catch { error ->

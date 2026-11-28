@@ -3,6 +3,9 @@ package com.example.session
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -36,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +50,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -54,7 +59,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.webrtc.IceCandidate
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Pure policy helper for deciding whether an incoming encrypted message should raise
@@ -122,13 +129,24 @@ class SecureChatSessionCoordinator(
     private var userSessionJob: Job? = null
     private var presenceHeartbeatJob: Job? = null
     private var callTimerJob: Job? = null
+    private var outgoingCallJob: Job? = null
+    private var outgoingRingTimeoutJob: Job? = null
     private var callSignalingJob: Job? = null
     private var iceObserverJob: Job? = null
+    private val isStartingCall = AtomicBoolean(false)
+    @Volatile
+    private var activeStartingToken: String? = null
     private val processedRemoteIceIds = mutableSetOf<String>()
     private var remoteAnswerApplied = false
 
     private val notifiedCallIds = ConcurrentHashMap.newKeySet<String>()
     private val autoAcceptedCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val cleanedStaleCallIds = ConcurrentHashMap.newKeySet<String>()
+
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private val _isNetworkAvailable = MutableStateFlow(checkCurrentNetworkAvailable())
+    val isNetworkAvailable: StateFlow<Boolean> = _isNetworkAvailable.asStateFlow()
 
     private val _currentUserId = MutableStateFlow<String?>(auth.currentUser?.uid)
     val currentUserId: StateFlow<String?> = _currentUserId.asStateFlow()
@@ -197,11 +215,56 @@ class SecureChatSessionCoordinator(
         }
     }
 
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val wasOffline = !_isNetworkAvailable.value
+            _isNetworkAvailable.value = true
+            if (wasOffline) {
+                scope.launch {
+                    repository.refreshNetworkConnection()
+                    val uid = activeUserUid ?: return@launch
+                    if (_activeCall.value == null && (_userPrivateState.value is UiState.Error || _rawConversations.value is UiState.Error)) {
+                        restartSessionListeners(uid)
+                    } else if (_isAppInForeground.value) {
+                        launch(Dispatchers.IO) { repository.updatePresence(true) }
+                    }
+                }
+            }
+        }
+
+        override fun onLost(network: Network) {
+            _isNetworkAvailable.value = checkCurrentNetworkAvailable()
+        }
+
+        override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+            val online = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            val wasOffline = !_isNetworkAvailable.value
+            _isNetworkAvailable.value = online
+            if (online && wasOffline) {
+                scope.launch {
+                    repository.refreshNetworkConnection()
+                    val uid = activeUserUid ?: return@launch
+                    if (_activeCall.value == null && (_userPrivateState.value is UiState.Error || _rawConversations.value is UiState.Error)) {
+                        restartSessionListeners(uid)
+                    }
+                }
+            }
+        }
+    }
+
     init {
+        runCatching { connectivityManager?.registerDefaultNetworkCallback(networkCallback) }
         auth.addAuthStateListener(authListener)
         scope.launch {
             handleAuthUserChanged(auth.currentUser?.uid)
         }
+    }
+
+    private fun checkCurrentNetworkAvailable(): Boolean {
+        val cm = connectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     fun ensureListeningForCurrentUser() {
@@ -209,6 +272,19 @@ class SecureChatSessionCoordinator(
         scope.launch {
             handleAuthUserChanged(uid)
         }
+    }
+
+    fun retryConnection() {
+        val uid = auth.currentUser?.uid ?: return
+        scope.launch {
+            repository.refreshNetworkConnection()
+            restartSessionListeners(uid)
+        }
+    }
+
+    private suspend fun restartSessionListeners(uid: String) {
+        activeUserUid = null
+        handleAuthUserChanged(uid)
     }
 
     fun onBackgroundServiceStateChanged(running: Boolean) {
@@ -272,6 +348,11 @@ class SecureChatSessionCoordinator(
         // Tear down prior user listeners cleanly
         userSessionJob?.cancel()
         userSessionJob = null
+        outgoingCallJob?.cancel()
+        outgoingCallJob = null
+        outgoingRingTimeoutJob?.cancel()
+        outgoingRingTimeoutJob = null
+        isStartingCall.set(false)
         presenceHeartbeatJob?.cancel()
         presenceHeartbeatJob = null
         observedPeerProfileJobs.values.forEach { it.cancel() }
@@ -281,6 +362,7 @@ class SecureChatSessionCoordinator(
         _incomingCall.value = null
         notifiedCallIds.clear()
         autoAcceptedCallIds.clear()
+        cleanedStaleCallIds.clear()
 
         activeUserUid = uid
         _currentUserId.value = uid
@@ -320,6 +402,10 @@ class SecureChatSessionCoordinator(
                 }
             }
 
+            launch(Dispatchers.Default) {
+                webRtcManager.warmUpFactory()
+            }
+
             launch {
                 while (isActive) {
                     delay(PRESENCE_UI_TICK_MS)
@@ -329,6 +415,7 @@ class SecureChatSessionCoordinator(
 
             launch {
                 repository.observeUserPrivate(uid)
+                    .retryWithBackoff("observeUserPrivate")
                     .catch { err ->
                         _userPrivateState.value = unwrapFirestoreFlowError(err, "Failed to load account profile")
                     }
@@ -339,12 +426,14 @@ class SecureChatSessionCoordinator(
 
             launch {
                 repository.observePublicProfile(uid)
+                    .retryWithBackoff("observePublicProfile")
                     .catch { err -> unwrapFirestoreFlowError<PublicProfile?>(err, "Failed to observe profile") }
                     .collect { profile -> _myPublicProfile.value = profile }
             }
 
             launch {
                 repository.observeContacts(uid)
+                    .retryWithBackoff("observeContacts")
                     .catch { err -> unwrapFirestoreFlowError<List<UserContact>>(err, "Failed to observe contacts") }
                     .collect { list ->
                         _contacts.value = list
@@ -358,12 +447,14 @@ class SecureChatSessionCoordinator(
 
             launch {
                 repository.observeDevices(uid)
+                    .retryWithBackoff("observeDevices")
                     .catch { err -> unwrapFirestoreFlowError<List<UserDevice>>(err, "Failed to observe devices") }
                     .collect { _devices.value = it }
             }
 
             launch {
                 repository.observeBlockedUsers(uid)
+                    .retryWithBackoff("observeBlockedUsers")
                     .catch { err -> unwrapFirestoreFlowError<List<BlockedUser>>(err, "Failed to observe blocked users") }
                     .collect { list ->
                         _blockedUsers.value = list
@@ -373,6 +464,7 @@ class SecureChatSessionCoordinator(
 
             launch {
                 repository.observeTrustedCallers(uid)
+                    .retryWithBackoff("observeTrustedCallers")
                     .catch { err -> unwrapFirestoreFlowError<Any>(err, "Failed to observe trusted callers") }
                     .collect { map ->
                         _trustedCallerUids.value = map.filterValues { it.enabled }.keys
@@ -382,12 +474,14 @@ class SecureChatSessionCoordinator(
 
             launch {
                 repository.observeChatPreferences(uid)
+                    .retryWithBackoff("observeChatPreferences")
                     .catch { err -> unwrapFirestoreFlowError<Map<String, ChatPreference>>(err, "Failed to load preferences") }
                     .collect { _chatPreferences.value = it }
             }
 
             launch {
                 repository.observeConversations(uid)
+                    .retryWithBackoff("observeConversations")
                     .catch { err ->
                         _rawConversations.value = unwrapFirestoreFlowError(err, "Failed to load conversations")
                     }
@@ -399,6 +493,7 @@ class SecureChatSessionCoordinator(
 
             launch {
                 repository.observeCalls(uid)
+                    .retryWithBackoff("observeCalls")
                     .catch { err -> unwrapFirestoreFlowError<List<CallSession>>(err, "Failed to load calls") }
                     .collect { _rawCalls.value = it }
             }
@@ -580,14 +675,32 @@ class SecureChatSessionCoordinator(
         val settings = (_userPrivateState.value as? UiState.Success)?.data
         val nowMs = System.currentTimeMillis()
 
-        // 1. Incoming ringing calls
-        val ringingIncoming = calls.firstOrNull {
+        // 0. Auto-close stale unclosed outgoing RINGING calls left from a prior killed session
+        calls.filter {
             val ageMs = nowMs - (it.createdAt?.toDate()?.time ?: nowMs)
-            it.calleeUid == uid &&
-                it.callerUid != uid &&
+            it.callerUid == uid &&
                 it.status == "RINGING" &&
-                ageMs < 180_000L &&
-                _activeCall.value?.call?.id != it.id
+                ageMs > STALE_OUTGOING_CALL_CLEANUP_MS &&
+                _activeCall.value?.call?.id != it.id &&
+                cleanedStaleCallIds.add(it.id)
+        }.forEach { stale ->
+            scope.launch(Dispatchers.IO) {
+                repository.finishCallSession(stale.id, "MISSED", 0L)
+            }
+        }
+
+        // 1. Incoming ringing calls (newest fresh call only, suppressed if already in a call)
+        val ringingIncoming = if (_activeCall.value != null) {
+            null
+        } else {
+            calls.filter {
+                val ageMs = nowMs - (it.createdAt?.toDate()?.time ?: nowMs)
+                it.calleeUid == uid &&
+                    it.callerUid != uid &&
+                    it.status == "RINGING" &&
+                    ageMs < INCOMING_RING_MAX_AGE_MS &&
+                    _activeCall.value?.call?.id != it.id
+            }.maxByOrNull { it.createdAt?.toDate()?.time ?: 0L }
         }
 
         if (ringingIncoming != null) {
@@ -707,17 +820,134 @@ class SecureChatSessionCoordinator(
 
     fun startCall(conversationId: String, peerUid: String, callType: String) {
         val uid = activeUserUid ?: return
-        scope.launch {
-            cleanupActiveCallResources()
-            val isVideo = callType == "VIDEO"
-            val isInstantVoice = callType == "INSTANT_AUDIO"
-            val speakerDefault = isVideo || isInstantVoice
-            val peer = resolvePeerProfile(peerUid)
+        if (_activeCall.value != null || !isStartingCall.compareAndSet(false, true)) {
+            return
+        }
 
-            if (peerUid == uid) {
-                webRtcManager.startSelfPreview(isVideo = isVideo)
-                repository.startCallSession(conversationId, peerUid, callType, offerSdp = null)
+        val isVideo = callType == "VIDEO"
+        val isInstantVoice = callType == "INSTANT_AUDIO"
+        val speakerDefault = isVideo || isInstantVoice
+        val pendingId = "pending_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+        activeStartingToken = pendingId
+        val participants = if (uid == peerUid) listOf(uid) else listOf(uid, peerUid).sorted()
+        val optimisticSession = CallSession(
+            id = pendingId,
+            conversationId = conversationId,
+            callerUid = uid,
+            calleeUid = peerUid,
+            participantUids = participants,
+            callType = callType,
+            status = "RINGING"
+        )
+        // Show ActiveCallScreen immediately on first tap so user never double/quadruple taps
+        _activeCall.value = ActiveCallUiState(
+            call = optimisticSession,
+            peerProfile = _profileCache.value[peerUid],
+            isOutgoing = true,
+            isSpeakerOn = speakerDefault,
+            isCameraEnabled = isVideo
+        )
+
+        outgoingCallJob = scope.launch {
+            var createdCallId: String? = null
+            try {
+                cleanupActiveCallResources()
+                val peer = resolvePeerProfile(peerUid)
+                _activeCall.update { current ->
+                    if (current?.call?.id == pendingId) current.copy(peerProfile = peer) else current
+                }
+
+                if (peerUid == uid) {
+                    webRtcManager.startSelfPreview(isVideo = isVideo)
+                    repository.startCallSession(conversationId, peerUid, callType, offerSdp = null)
+                        .onSuccess { session ->
+                            createdCallId = session.id
+                            if (!isActive || _activeCall.value == null) {
+                                repository.finishCallSession(session.id, "ENDED", 0L)
+                                return@onSuccess
+                            }
+                            _activeCall.value = ActiveCallUiState(
+                                call = session,
+                                peerProfile = peer,
+                                isOutgoing = true,
+                                isSpeakerOn = speakerDefault,
+                                isCameraEnabled = isVideo
+                            )
+                            delay(500L)
+                            repository.acceptCallSession(session.id, "v=0\r\ns=SelfTest")
+                            _activeCall.update { it?.copy(call = session.copy(status = "ACTIVE")) }
+                            startCallTimer()
+                            CallForegroundService.start(
+                                context = appContext,
+                                callId = session.id,
+                                peerName = peer?.displayName ?: "Saved Notes",
+                                isVideo = isVideo,
+                                isInstantVoice = false
+                            )
+                        }
+                        .onFailure {
+                            cleanupActiveCallResources()
+                            _activeCall.value = null
+                            emitSnackbar(friendlyError(it, "Unable to start call"))
+                        }
+                    return@launch
+                }
+
+                val pendingLocalIce = mutableListOf<IceCandidate>()
+                var activeCallId: String? = null
+                val iceBufferLock = Any()
+
+                val offerResult = withTimeoutOrNull(WEBRTC_SETUP_TIMEOUT_MS) {
+                    webRtcManager.createOutgoingOffer(
+                        isVideo = isVideo,
+                        speakerDefault = speakerDefault
+                    ) { candidate ->
+                        val cid = synchronized(iceBufferLock) {
+                            if (activeCallId == null) {
+                                pendingLocalIce.add(candidate)
+                                null
+                            } else activeCallId
+                        }
+                        if (cid != null) {
+                            scope.launch {
+                                repository.addIceCandidate(
+                                    callId = cid,
+                                    participantUids = participants,
+                                    sdpMid = candidate.sdpMid ?: "0",
+                                    sdpMLineIndex = candidate.sdpMLineIndex,
+                                    candidate = candidate.sdp
+                                )
+                            }
+                        }
+                    }
+                } ?: Result.failure(IllegalStateException("Call media setup timed out. Please try again."))
+
+                if (!isActive || _activeCall.value == null) {
+                    cleanupActiveCallResources()
+                    return@launch
+                }
+
+                val offerSdp = offerResult.getOrElse { err ->
+                    cleanupActiveCallResources()
+                    _activeCall.value = null
+                    emitSnackbar(friendlyError(err, "Could not start call media"))
+                    return@launch
+                }
+
+                repository.startCallSession(conversationId, peerUid, callType, offerSdp = offerSdp)
                     .onSuccess { session ->
+                        createdCallId = session.id
+                        if (!isActive || _activeCall.value == null) {
+                            repository.finishCallSession(session.id, "MISSED", 0L)
+                            cleanupActiveCallResources()
+                            return@onSuccess
+                        }
+                        val toUpload = synchronized(iceBufferLock) {
+                            activeCallId = session.id
+                            val copy = pendingLocalIce.toList()
+                            pendingLocalIce.clear()
+                            copy
+                        }
                         _activeCall.value = ActiveCallUiState(
                             call = session,
                             peerProfile = peer,
@@ -725,103 +955,66 @@ class SecureChatSessionCoordinator(
                             isSpeakerOn = speakerDefault,
                             isCameraEnabled = isVideo
                         )
-                        delay(500L)
-                        repository.acceptCallSession(session.id, "v=0\r\ns=SelfTest")
-                        _activeCall.update { it?.copy(call = session.copy(status = "ACTIVE")) }
-                        startCallTimer()
+                        if (isInstantVoice) {
+                            callTonePlayer.playInstantDropInChime()
+                        } else {
+                            callTonePlayer.startOutgoingRingback()
+                        }
                         CallForegroundService.start(
                             context = appContext,
                             callId = session.id,
-                            peerName = peer?.displayName ?: "Saved Notes",
+                            peerName = peer?.displayName ?: "Contact",
                             isVideo = isVideo,
-                            isInstantVoice = false
+                            isInstantVoice = isInstantVoice
                         )
-                    }
-                    .onFailure {
-                        cleanupActiveCallResources()
-                        emitSnackbar(friendlyError(it, "Unable to start call"))
-                    }
-                return@launch
-            }
-
-            val participants = listOf(uid, peerUid).sorted()
-            val pendingLocalIce = mutableListOf<IceCandidate>()
-            var activeCallId: String? = null
-            val iceBufferLock = Any()
-
-            val offerResult = webRtcManager.createOutgoingOffer(
-                isVideo = isVideo,
-                speakerDefault = speakerDefault
-            ) { candidate ->
-                val cid = synchronized(iceBufferLock) {
-                    if (activeCallId == null) {
-                        pendingLocalIce.add(candidate)
-                        null
-                    } else activeCallId
-                }
-                if (cid != null) {
-                    scope.launch {
-                        repository.addIceCandidate(
-                            callId = cid,
-                            participantUids = participants,
-                            sdpMid = candidate.sdpMid ?: "0",
-                            sdpMLineIndex = candidate.sdpMLineIndex,
-                            candidate = candidate.sdp
-                        )
-                    }
-                }
-            }
-
-            val offerSdp = offerResult.getOrElse { err ->
-                cleanupActiveCallResources()
-                emitSnackbar(friendlyError(err, "Could not start call media"))
-                return@launch
-            }
-
-            repository.startCallSession(conversationId, peerUid, callType, offerSdp = offerSdp)
-                .onSuccess { session ->
-                    val toUpload = synchronized(iceBufferLock) {
-                        activeCallId = session.id
-                        val copy = pendingLocalIce.toList()
-                        pendingLocalIce.clear()
-                        copy
-                    }
-                    _activeCall.value = ActiveCallUiState(
-                        call = session,
-                        peerProfile = peer,
-                        isOutgoing = true,
-                        isSpeakerOn = speakerDefault,
-                        isCameraEnabled = isVideo
-                    )
-                    if (isInstantVoice) {
-                        callTonePlayer.playInstantDropInChime()
-                    } else {
-                        callTonePlayer.startOutgoingRingback()
-                    }
-                    CallForegroundService.start(
-                        context = appContext,
-                        callId = session.id,
-                        peerName = peer?.displayName ?: "Contact",
-                        isVideo = isVideo,
-                        isInstantVoice = isInstantVoice
-                    )
-                    toUpload.forEach { candidate ->
-                        scope.launch {
-                            repository.addIceCandidate(
-                                callId = session.id,
-                                participantUids = participants,
-                                sdpMid = candidate.sdpMid ?: "0",
-                                sdpMLineIndex = candidate.sdpMLineIndex,
-                                candidate = candidate.sdp
-                            )
+                        toUpload.forEach { candidate ->
+                            scope.launch {
+                                repository.addIceCandidate(
+                                    callId = session.id,
+                                    participantUids = participants,
+                                    sdpMid = candidate.sdpMid ?: "0",
+                                    sdpMLineIndex = candidate.sdpMLineIndex,
+                                    candidate = candidate.sdp
+                                )
+                            }
                         }
+                        startWebRtcSignalingObservers(uid, session.id, isCaller = true)
+                        startOutgoingRingTimeout(session.id)
                     }
-                    startWebRtcSignalingObservers(uid, session.id, isCaller = true)
+                    .onFailure { err ->
+                        cleanupActiveCallResources()
+                        _activeCall.value = null
+                        emitSnackbar(friendlyError(err, "Unable to start call"))
+                    }
+            } catch (e: CancellationException) {
+                createdCallId?.let { cid ->
+                    scope.launch(Dispatchers.IO) {
+                        repository.finishCallSession(cid, "MISSED", 0L)
+                    }
                 }
-                .onFailure { err ->
-                    cleanupActiveCallResources()
-                    emitSnackbar(friendlyError(err, "Unable to start call"))
+                cleanupActiveCallResources()
+                _activeCall.value = null
+                throw e
+            } finally {
+                if (activeStartingToken == pendingId) {
+                    activeStartingToken = null
+                    isStartingCall.set(false)
                 }
+            }
+        }
+    }
+
+    private fun startOutgoingRingTimeout(callId: String) {
+        outgoingRingTimeoutJob?.cancel()
+        outgoingRingTimeoutJob = scope.launch {
+            delay(OUTGOING_RING_TIMEOUT_MS)
+            val current = _activeCall.value
+            if (current != null && current.call.id == callId && current.call.status == "RINGING" && current.isOutgoing) {
+                cleanupActiveCallResources()
+                _activeCall.value = null
+                repository.finishCallSession(callId, "MISSED", 0L)
+                emitSnackbar("No answer")
+            }
         }
     }
 
@@ -1044,11 +1237,19 @@ class SecureChatSessionCoordinator(
 
     fun endActiveCall() {
         val current = _activeCall.value ?: return
+        outgoingCallJob?.cancel()
+        outgoingCallJob = null
+        outgoingRingTimeoutJob?.cancel()
+        outgoingRingTimeoutJob = null
+        activeStartingToken = null
+        isStartingCall.set(false)
         cleanupActiveCallResources()
         _activeCall.value = null
-        scope.launch {
-            val terminal = if (current.call.status == "RINGING" && current.isOutgoing) "MISSED" else "ENDED"
-            repository.finishCallSession(current.call.id, terminal, current.elapsedSeconds)
+        if (!current.call.id.startsWith("pending_")) {
+            scope.launch {
+                val terminal = if (current.call.status == "RINGING" && current.isOutgoing) "MISSED" else "ENDED"
+                repository.finishCallSession(current.call.id, terminal, current.elapsedSeconds)
+            }
         }
     }
 
@@ -1088,6 +1289,7 @@ class SecureChatSessionCoordinator(
 
         callSignalingJob = scope.launch {
             repository.observeCallSession(callId, uid)
+                .retryWithBackoff("observeCallSession")
                 .catch { error ->
                     unwrapFirestoreFlowError<CallSession?>(error, "Call signaling stream interrupted")
                 }
@@ -1095,10 +1297,12 @@ class SecureChatSessionCoordinator(
                     if (remote == null) return@collect
                     if (isCaller && !remoteAnswerApplied && !remote.answerSdp.isNullOrBlank()) {
                         remoteAnswerApplied = true
+                        outgoingRingTimeoutJob?.cancel()
                         callTonePlayer.stopAll()
                         webRtcManager.applyRemoteAnswer(remote.answerSdp)
                     }
                     if (remote.status in listOf("ENDED", "DECLINED", "MISSED")) {
+                        outgoingRingTimeoutJob?.cancel()
                         cleanupActiveCallResources()
                         _activeCall.value = null
                         if (remote.status == "DECLINED") {
@@ -1109,6 +1313,7 @@ class SecureChatSessionCoordinator(
                             if (current?.call?.id == remote.id) current.copy(call = remote) else current
                         }
                         if (remote.status == "ACTIVE") {
+                            outgoingRingTimeoutJob?.cancel()
                             callTonePlayer.stopAll()
                             notificationHelper.cancelCallNotification(remote.id)
                             if (callTimerJob == null) startCallTimer()
@@ -1119,6 +1324,7 @@ class SecureChatSessionCoordinator(
 
         iceObserverJob = scope.launch {
             repository.observeIceCandidates(callId, uid)
+                .retryWithBackoff("observeIceCandidates")
                 .catch { error ->
                     unwrapFirestoreFlowError<List<com.example.data.IceCandidateDoc>>(error, "ICE stream interrupted")
                 }
@@ -1153,6 +1359,8 @@ class SecureChatSessionCoordinator(
 
     private fun cleanupActiveCallResources() {
         val currentCallId = _activeCall.value?.call?.id
+        outgoingRingTimeoutJob?.cancel()
+        outgoingRingTimeoutJob = null
         callTonePlayer.stopAll()
         stopCallTimer()
         callSignalingJob?.cancel()
@@ -1280,6 +1488,23 @@ class SecureChatSessionCoordinator(
         }
     }
 
+    private fun <T> Flow<T>.retryWithBackoff(streamName: String): Flow<T> = retryWhen { cause, attempt ->
+        val firestoreError = generateSequence(cause) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && cause is CancellationException) return@retryWhen false
+
+        val code = firestoreError?.code
+        val isHardDenied = code == FirebaseFirestoreException.Code.PERMISSION_DENIED ||
+            code == FirebaseFirestoreException.Code.INVALID_ARGUMENT
+        if (isHardDenied && attempt >= 1L) return@retryWhen false
+
+        val backoffMs = (1_000L shl attempt.toInt().coerceAtMost(4)).coerceAtMost(15_000L)
+        Log.w(TAG, "Stream $streamName interrupted ($code), retrying in ${backoffMs}ms (attempt=$attempt)")
+        delay(backoffMs)
+        true
+    }
+
     private fun <T> unwrapFirestoreFlowError(error: Throwable, fallback: String): UiState<T> {
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
@@ -1296,5 +1521,9 @@ class SecureChatSessionCoordinator(
         private const val MAX_PERSISTED_NOTIFIED_IDS = 250
         private const val PRESENCE_HEARTBEAT_MS = 30_000L
         private const val PRESENCE_UI_TICK_MS = 15_000L
+        private const val WEBRTC_SETUP_TIMEOUT_MS = 8_000L
+        private const val OUTGOING_RING_TIMEOUT_MS = 45_000L
+        private const val INCOMING_RING_MAX_AGE_MS = 60_000L
+        private const val STALE_OUTGOING_CALL_CLEANUP_MS = 10_000L
     }
 }
