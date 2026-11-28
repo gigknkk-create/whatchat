@@ -85,7 +85,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -93,6 +92,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -708,9 +708,6 @@ private fun MessageListPane(
     onDownloadAttachment: (AttachmentMeta) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val listState = rememberLazyListState()
-    var initialScrolled by remember(conversationId) { mutableStateOf(false) }
-
     val scrollScope = rememberCoroutineScope()
     var cachedMessages by remember(conversationId) { mutableStateOf<List<DecryptedMessage>>(emptyList()) }
     if (messagesState is UiState.Success) {
@@ -736,10 +733,24 @@ private fun MessageListPane(
         mutableStateOf((messagesState as? UiState.Success)?.data?.isNotEmpty() == true)
     }
     var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
-    val isNearBottom by remember(conversationId) {
-        derivedStateOf {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            filteredMessages.isEmpty() || lastVisible >= (filteredMessages.lastIndex - 2).coerceAtLeast(0)
+    var stickToBottom by remember(conversationId) { mutableStateOf(true) }
+
+    LaunchedEffect(listState, conversationId) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            Triple(
+                listState.isScrollInProgress,
+                !listState.canScrollForward,
+                total == 0 || lastVisible >= (total - 2).coerceAtLeast(0)
+            )
+        }.collect { (scrolling, atVeryBottom, nearBottom) ->
+            if (atVeryBottom) {
+                stickToBottom = true
+            } else if (scrolling && !nearBottom) {
+                stickToBottom = false
+            }
         }
     }
 
@@ -748,7 +759,9 @@ private fun MessageListPane(
             if (!initialScrolled) {
                 listState.scrollToItem(filteredMessages.lastIndex, 100_000)
                 initialScrolled = true
-            } else {
+                stickToBottom = true
+            } else if (stickToBottom || filteredMessages.lastOrNull()?.senderUid == currentUserId) {
+                stickToBottom = true
                 listState.animateScrollToItem(filteredMessages.lastIndex)
             }
         }
@@ -789,7 +802,7 @@ private fun MessageListPane(
                         .onSizeChanged { newSize ->
                             val newH = newSize.height
                             if (prevViewportHeight > 0 && newH < prevViewportHeight && filteredMessages.isNotEmpty()) {
-                                if (isNearBottom) {
+                                if (stickToBottom) {
                                     scrollScope.launch {
                                         listState.scrollToItem(filteredMessages.lastIndex, 100_000)
                                     }
