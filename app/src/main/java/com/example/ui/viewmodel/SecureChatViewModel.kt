@@ -361,6 +361,8 @@ class SecureChatViewModel(
             ?.conversation?.participantUids?.firstOrNull { it != currentUserId }
 
         viewModelScope.launch(Dispatchers.IO) {
+            // Let the 240ms slide-in transition finish uninterrupted before background Firestore writes
+            delay(260L)
             repository.upsertChatPreference(conversationId, unreadCount = 0L, hidden = false)
             if (peerUidHint != null) {
                 repository.warmConversation(currentUserId, peerUidHint)
@@ -381,6 +383,11 @@ class SecureChatViewModel(
                         _activeMessages.value = UiState.Success(diskCached + extraPending)
                     }
                 }
+            }
+
+            if (initialLocal.isNotEmpty()) {
+                // Keep cached frames 100% calm during slide-in animation before starting live Firestore diff
+                delay(260L)
             }
 
             val incrementalCache = HashMap<String, Pair<String, DecryptedMessage>>()

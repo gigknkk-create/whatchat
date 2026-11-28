@@ -11,7 +11,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -745,19 +746,19 @@ private fun AuthenticatedSecureChatHost(
                                 targetState = selectedConversation,
                                 contentKey = { it?.conversation?.id ?: "__HOME__" },
                                 transitionSpec = {
-                                    val easing = FastOutSlowInEasing
+                                    val easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
                                     if (targetState != null && initialState == null) {
                                         // Solid opaque WhatsApp slide-over forward
                                         ContentTransform(
-                                            targetContentEnter = slideInHorizontally(tween(220, easing = easing)) { it },
-                                            initialContentExit = slideOutHorizontally(tween(220, easing = easing)) { -it / 5 },
+                                            targetContentEnter = slideInHorizontally(tween(240, easing = easing)) { it },
+                                            initialContentExit = slideOutHorizontally(tween(240, easing = easing)) { -it / 5 },
                                             targetContentZIndex = 1f
                                         )
                                     } else if (targetState == null && initialState != null) {
                                         // Solid opaque WhatsApp slide-back
                                         ContentTransform(
-                                            targetContentEnter = slideInHorizontally(tween(220, easing = easing)) { -it / 5 },
-                                            initialContentExit = slideOutHorizontally(tween(220, easing = easing)) { it },
+                                            targetContentEnter = slideInHorizontally(tween(240, easing = easing)) { -it / 5 },
+                                            initialContentExit = slideOutHorizontally(tween(240, easing = easing)) { it },
                                             targetContentZIndex = 0f
                                         )
                                     } else {
@@ -772,6 +773,7 @@ private fun AuthenticatedSecureChatHost(
                                     val isBlocked = blockedUsers.any { it.blockedUid == peerUid }
                                     Scaffold(
                                         snackbarHost = { SnackbarHost(snackbarHostState) },
+                                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
                                         modifier = Modifier.fillMaxSize()
                                     ) { innerPadding ->
                                         ConversationScreen(

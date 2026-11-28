@@ -540,6 +540,16 @@ class SecureChatSessionCoordinator(
                     .collect { list ->
                         _rawConversations.value = UiState.Success(list)
                         localCache?.saveConversations(uid, list)
+                        val cache = localCache
+                        if (cache != null) {
+                            launch(Dispatchers.IO) {
+                                list.take(12).forEach { conv ->
+                                    if (cache.getMemoryMessages(uid, conv.id) == null) {
+                                        cache.loadMessages(uid, conv.id)
+                                    }
+                                }
+                            }
+                        }
                         handleConversationUpdates(uid, list)
                     }
             }

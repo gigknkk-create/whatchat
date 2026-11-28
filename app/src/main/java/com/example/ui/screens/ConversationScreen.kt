@@ -18,15 +18,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -86,6 +91,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,7 +101,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
@@ -217,7 +225,10 @@ fun ConversationScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .imePadding()
+            .windowInsetsPadding(
+                if (showBackButton) WindowInsets.navigationBars.union(WindowInsets.ime)
+                else WindowInsets.ime
+            )
     ) {
         ChatHeader(
             peerTitle = peerTitle,
@@ -476,6 +487,7 @@ private fun ChatHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surface)
+            .then(if (showBackButton) Modifier.statusBarsPadding() else Modifier)
     ) {
         Row(
             modifier = Modifier
@@ -699,6 +711,7 @@ private fun MessageListPane(
     val listState = rememberLazyListState()
     var initialScrolled by remember(conversationId) { mutableStateOf(false) }
 
+    val scrollScope = rememberCoroutineScope()
     var cachedMessages by remember(conversationId) { mutableStateOf<List<DecryptedMessage>>(emptyList()) }
     if (messagesState is UiState.Success) {
         cachedMessages = messagesState.data
@@ -715,10 +728,25 @@ private fun MessageListPane(
         }
     }
 
+    val initialLastIdx = remember(conversationId) {
+        ((messagesState as? UiState.Success)?.data?.lastIndex ?: 0).coerceAtLeast(0)
+    }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialLastIdx)
+    var initialScrolled by remember(conversationId) {
+        mutableStateOf((messagesState as? UiState.Success)?.data?.isNotEmpty() == true)
+    }
+    var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
+    val isNearBottom by remember(conversationId) {
+        derivedStateOf {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            filteredMessages.isEmpty() || lastVisible >= (filteredMessages.lastIndex - 2).coerceAtLeast(0)
+        }
+    }
+
     LaunchedEffect(filteredMessages.size, filteredMessages.lastOrNull()?.id) {
         if (filteredMessages.isNotEmpty() && !showInChatSearch) {
             if (!initialScrolled) {
-                listState.scrollToItem(filteredMessages.lastIndex)
+                listState.scrollToItem(filteredMessages.lastIndex, 100_000)
                 initialScrolled = true
             } else {
                 listState.animateScrollToItem(filteredMessages.lastIndex)
@@ -756,7 +784,19 @@ private fun MessageListPane(
                 }
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { newSize ->
+                            val newH = newSize.height
+                            if (prevViewportHeight > 0 && newH < prevViewportHeight && filteredMessages.isNotEmpty()) {
+                                if (isNearBottom) {
+                                    scrollScope.launch {
+                                        listState.scrollToItem(filteredMessages.lastIndex, 100_000)
+                                    }
+                                }
+                            }
+                            prevViewportHeight = newH
+                        },
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
