@@ -1,6 +1,6 @@
 {
-  "name": "SecureChat",
-  "description": "End-to-end encrypted real-time messaging, voice and video calling, and secure media sharing.",
+  "name": "WhatChat",
+  "description": "Ultra-secure, end-to-end encrypted private messaging, voice & video calling, and encrypted media vault.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

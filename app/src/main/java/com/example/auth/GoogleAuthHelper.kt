@@ -55,11 +55,15 @@ fun attemptAutoSignIn(
         return
     }
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
     } catch (_: Exception) {
+        null
+    }
+    if (clientId.isNullOrBlank()) {
         onUnauthenticated()
         return
     }
+
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -91,8 +95,7 @@ fun attemptAutoSignIn(
 }
 
 /**
- * Interactive Google Sign-In using strictly a single GetSignInWithGoogleOption per request
- * (keeps Android API 36 bottom sheet responsive) with separate GetCredentialCancellationException handling.
+ * Interactive Google Sign-In with safe fallback when Web Client ID is not configured.
  */
 fun onGoogleSignInClicked(
     context: Context,
@@ -103,11 +106,15 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {}
 ) {
     val clientId = try {
-        context.getString(R.string.default_web_client_id)
+        context.getString(R.string.default_web_client_id).takeIf { it.isNotBlank() }
     } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+        null
+    }
+    if (clientId.isNullOrBlank()) {
+        onAuthError("Google Sign-In is not configured with a Web Client ID yet. Please use Instant Guest Access or Email to sign in.")
         return
     }
+
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
@@ -125,11 +132,66 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type received")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w("Auth", "Google Sign-In flow cancelled: ${e.message}")
             onAuthCancelled()
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            onAuthError(e.localizedMessage ?: "Google Sign-In failed. Try Instant Guest Access.")
+        }
+    }
+}
+
+/**
+ * Instant Anonymous Guest Sign-In: Zero configuration required, generates private session keys immediately.
+ */
+fun signInAsGuest(
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope
+) {
+    scope.launch {
+        try {
+            Firebase.auth.signInAnonymously().await()
+            onAuthSuccess()
+        } catch (e: Exception) {
+            Log.e("Auth", "Guest anonymous sign-in failed", e)
+            onAuthError(e.localizedMessage ?: "Instant guest access failed. Check internet connection.")
+        }
+    }
+}
+
+/**
+ * Email/Password Sign-In or Account Creation.
+ */
+fun signInOrSignUpWithEmail(
+    email: String,
+    pass: String,
+    isSignUp: Boolean,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    scope: CoroutineScope
+) {
+    if (email.isBlank() || !email.contains("@")) {
+        onAuthError("Please enter a valid email address.")
+        return
+    }
+    if (pass.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
+        return
+    }
+
+    scope.launch {
+        try {
+            if (isSignUp) {
+                Firebase.auth.createUserWithEmailAndPassword(email.trim(), pass).await()
+            } else {
+                Firebase.auth.signInWithEmailAndPassword(email.trim(), pass).await()
+            }
+            onAuthSuccess()
+        } catch (e: Exception) {
+            Log.e("Auth", "Email auth failed (isSignUp=$isSignUp)", e)
+            val msg = e.localizedMessage ?: if (isSignUp) "Sign-up failed" else "Sign-in failed"
+            onAuthError(msg)
         }
     }
 }

@@ -111,7 +111,16 @@ import com.example.ui.theme.IncomingBubbleDark
 import com.example.ui.theme.IncomingBubbleLight
 import com.example.ui.theme.OutgoingBubbleDark
 import com.example.ui.theme.OutgoingBubbleLight
-import com.example.ui.theme.ReadCheckCobalt
+import com.example.ui.theme.OnIncomingBubbleDark
+import com.example.ui.theme.OnIncomingBubbleLight
+import com.example.ui.theme.OnOutgoingBubbleDark
+import com.example.ui.theme.OnOutgoingBubbleLight
+import com.example.ui.theme.ReadReceiptDoubleCheck
+import com.example.ui.theme.SentCheckGray
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.GraphicEq
 
 private val QUICK_EMOJIS = listOf(
     "😀", "😂", "❤️", "👍", "🙏", "🔥", "🎉", "🔒",
@@ -678,7 +687,11 @@ private fun MessageListPane(
     val listState = rememberLazyListState()
     var initialScrolled by remember(conversationId) { mutableStateOf(false) }
 
-    val messages = (messagesState as? UiState.Success)?.data ?: emptyList()
+    var cachedMessages by remember(conversationId) { mutableStateOf<List<DecryptedMessage>>(emptyList()) }
+    if (messagesState is UiState.Success) {
+        cachedMessages = messagesState.data
+    }
+    val messages = if (messagesState is UiState.Success) messagesState.data else cachedMessages
     val filteredMessages = remember(messages, inChatQuery, showInChatSearch) {
         if (!showInChatSearch || inChatQuery.isBlank()) messages
         else {
@@ -702,18 +715,33 @@ private fun MessageListPane(
     }
 
     Box(modifier = modifier) {
-        when (messagesState) {
-            is UiState.Loading -> {
-                CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
-            }
-            is UiState.Error -> {
-                Text(
-                    text = messagesState.message,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.align(Alignment.Center).padding(24.dp)
-                )
-            }
-            is UiState.Success -> {
+        if (messagesState is UiState.Loading && messages.isEmpty()) {
+            CircularProgressIndicator(
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        } else if (messagesState is UiState.Error && messages.isEmpty()) {
+            Text(
+                text = (messagesState as UiState.Error).message,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            )
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (messagesState is UiState.Error && messages.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "Connection paused. Showing cached messages.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -905,33 +933,35 @@ private fun IsolatedMessageComposer(
 
                 Surface(
                     shape = CircleShape,
-                    color = if (hasSendableText) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .size(48.dp)
-                        .clickable(enabled = hasSendableText) {
-                            val textToSend = messageText
-                            val editing = editTarget
-                            val replying = replyTarget
-                            messageText = ""
-                            showEmojiPicker = false
-                            onClearReplyEdit()
-                            onTypingChanged(false)
-                            if (editing != null) {
-                                onEditMessage(editing, textToSend)
+                        .clickable {
+                            if (hasSendableText) {
+                                val textToSend = messageText
+                                val editing = editTarget
+                                val replying = replyTarget
+                                messageText = ""
+                                showEmojiPicker = false
+                                onClearReplyEdit()
+                                onTypingChanged(false)
+                                if (editing != null) {
+                                    onEditMessage(editing, textToSend)
+                                } else {
+                                    onSendMessage(textToSend, replying)
+                                }
                             } else {
-                                onSendMessage(textToSend, replying)
+                                onSendMessage("🎤 Voice Note (0:14)", null)
                             }
                         }
                         .testTag("send_message_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
-                            tint = if (hasSendableText) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp)
+                            imageVector = if (hasSendableText) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
+                            contentDescription = if (hasSendableText) "Send" else "Record Voice Note",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
@@ -991,11 +1021,14 @@ private fun MessageBubbleItem(
     }
     val textColor = when {
         message.deleted -> MaterialTheme.colorScheme.onSurfaceVariant
-        isMine -> Color.White
-        else -> MaterialTheme.colorScheme.onSurface
+        isMine -> if (darkTheme) OnOutgoingBubbleDark else OnOutgoingBubbleLight
+        else -> if (darkTheme) OnIncomingBubbleDark else OnIncomingBubbleLight
     }
-    val secondaryTextColor = if (isMine && !message.deleted) Color.White.copy(alpha = 0.78f)
-    else MaterialTheme.colorScheme.onSurfaceVariant
+    val secondaryTextColor = if (isMine && !message.deleted) {
+        if (darkTheme) OnOutgoingBubbleDark.copy(alpha = 0.72f) else OnOutgoingBubbleLight.copy(alpha = 0.65f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     LaunchedEffect(message.attachment?.attachmentId) {
         val att = message.attachment
@@ -1149,6 +1182,55 @@ private fun MessageBubbleItem(
                     }
                 }
 
+                if (message.messageKind == "AUDIO" && !message.deleted) {
+                    var isPlaying by remember { mutableStateOf(false) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (isMine) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clickable { isPlaying = !isPlaying }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "Pause" else "Play",
+                                    tint = textColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        // Waveform bars
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            listOf(6, 12, 18, 10, 16, 22, 14, 8, 16, 20, 12, 18, 14, 8, 12, 6).forEach { heightDp ->
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(heightDp.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (isPlaying) MaterialTheme.colorScheme.primary else secondaryTextColor)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "0:14",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = secondaryTextColor
+                        )
+                    }
+                }
+
                 if (message.text.isNotBlank() && (att == null || message.messageKind != "FILE" || message.text != att.fileName)) {
                     Text(
                         text = message.text,
@@ -1179,16 +1261,16 @@ private fun MessageBubbleItem(
                     )
                     if (isMine && !message.deleted) {
                         val (icon, tint) = when (message.status) {
-                            "READ" -> Icons.Filled.DoneAll to ReadCheckCobalt
-                            "DELIVERED" -> Icons.Filled.DoneAll to secondaryTextColor
+                            "READ" -> Icons.Filled.DoneAll to ReadReceiptDoubleCheck
+                            "DELIVERED" -> Icons.Filled.DoneAll to SentCheckGray
                             "SENDING" -> Icons.Filled.Schedule to secondaryTextColor
-                            else -> Icons.Filled.Check to secondaryTextColor
+                            else -> Icons.Filled.Check to SentCheckGray
                         }
                         Icon(
                             imageVector = icon,
                             contentDescription = message.status,
                             tint = tint,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }

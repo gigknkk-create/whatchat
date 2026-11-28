@@ -924,9 +924,15 @@ class SecureChatRepository(
         val path = "conversations/$conversationId/messages/$msgId"
         try {
             val myUid = requireUserId()
-            // Use warm in-memory peer bundle cache when available
-            val peerBundle = getPublicKeyBundle(peerUid, allowCache = true).getOrNull()
-                ?: return@withContext Result.failure(IllegalStateException("Recipient encryption keys are not available yet."))
+            // Use warm in-memory peer bundle cache when available, or self-heal for personal saved notes
+            var peerBundle = getPublicKeyBundle(peerUid, allowCache = true).getOrNull()
+            if (peerBundle == null && myUid == peerUid) {
+                ensureLocalKeysPublished()
+                peerBundle = getPublicKeyBundle(peerUid, allowCache = false).getOrNull()
+            }
+            if (peerBundle == null) {
+                return@withContext Result.failure(IllegalStateException("Recipient has not initialized encryption keys yet."))
+            }
 
             // Only fetch & claim a One-Time PreKey when establishing a brand-new X3DH session
             val needsInitialSession = myUid != peerUid && !e2ee.hasSession(myUid, conversationId)

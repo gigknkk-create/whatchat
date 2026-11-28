@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "SecureChat"
+rootProject.name = "WhatChat"
 
 include(":app")

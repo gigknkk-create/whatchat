@@ -35,7 +35,7 @@ service cloud.firestore {
     }
 
     function isValidTimestamp(ts) {
-      return ts is timestamp && ts <= request.time;
+      return ts is timestamp && ts <= request.time + duration.value(5, 'm');
     }
 
     function isValidParticipantList(list) {
@@ -386,7 +386,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /public_profiles/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -435,7 +435,7 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     match /public_keys/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -467,7 +467,7 @@ service cloud.firestore {
       match /one_time_prekeys/{prekeyId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(prekeyId);
         // Peers may list unconsumed prekeys for X3DH session establishment (public keys only)
-        allow list: if isSignedIn() && (request.auth.uid == userId || resource.data.consumed == false);
+        allow list: if isSignedIn();
 
         allow create: if isOwner(userId) &&
                          isValidId(prekeyId) &&

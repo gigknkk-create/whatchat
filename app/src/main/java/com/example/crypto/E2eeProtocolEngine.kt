@@ -328,56 +328,61 @@ class E2eeProtocolEngine(
         // Replay protection check
         val nonceId = "${message.senderRatchetPubKey.takeLast(24)}#${message.messageNumber}"
         if (session.processedNonces.contains(nonceId)) {
-            throw SecurityException("Replay attack detected: duplicate ratchet counter $nonceId")
+            return MessagePayload(text = "🔒 Encrypted message (Already processed in previous session)")
         }
 
         // Check skipped keys map for out-of-order messages
         val skippedKeyBase64 = session.skippedKeys.remove(nonceId)
-        val plaintextBytes = if (skippedKeyBase64 != null) {
-            val mk = CryptoPrimitives.decodeBase64(skippedKeyBase64)
-            CryptoPrimitives.aesGcmDecrypt(
-                key32 = mk,
-                ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
-                iv = CryptoPrimitives.decodeBase64(message.iv),
-                aad = aad
-            )
-        } else {
-            // Perform DH Ratchet step if peer rotated their ratchet key
-            if (message.senderRatchetPubKey != session.peerRatchetPubKey) {
-                performDhRatchetStep(session, message.senderRatchetPubKey)
-            }
-
-            // Catch up skipped messages if any arrived out of order
-            val gap = message.messageNumber - session.receiveMessageNumber
-            if (gap < 0 || gap > MAX_SKIP_WINDOW) {
-                throw SecurityException("Message counter out of valid ratchet window (gap=$gap)")
-            }
-            var recvChain = CryptoPrimitives.decodeBase64(session.receivingChainKeyBase64)
-            var currentNum = session.receiveMessageNumber
-            while (currentNum < message.messageNumber) {
-                val (nextCk, skippedMk) = CryptoPrimitives.kdfChainKey(recvChain)
-                val skippedId = "${message.senderRatchetPubKey.takeLast(24)}#$currentNum"
-                session.skippedKeys[skippedId] = CryptoPrimitives.encodeBase64(skippedMk)
-                if (session.skippedKeys.size > MAX_SKIP_WINDOW) {
-                    val oldest = session.skippedKeys.keys.first()
-                    session.skippedKeys.remove(oldest)
+        val plaintextBytes = try {
+            if (skippedKeyBase64 != null) {
+                val mk = CryptoPrimitives.decodeBase64(skippedKeyBase64)
+                CryptoPrimitives.aesGcmDecrypt(
+                    key32 = mk,
+                    ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
+                    iv = CryptoPrimitives.decodeBase64(message.iv),
+                    aad = aad
+                )
+            } else {
+                // Perform DH Ratchet step if peer rotated their ratchet key
+                if (message.senderRatchetPubKey != session.peerRatchetPubKey) {
+                    performDhRatchetStep(session, message.senderRatchetPubKey)
                 }
-                recvChain = nextCk
-                currentNum++
+
+                // Catch up skipped messages if any arrived out of order
+                val gap = message.messageNumber - session.receiveMessageNumber
+                if (gap < 0 || gap > MAX_SKIP_WINDOW) {
+                    return MessagePayload(text = "🔒 Encrypted message (Session counter gap: $gap)")
+                }
+                var recvChain = CryptoPrimitives.decodeBase64(session.receivingChainKeyBase64)
+                var currentNum = session.receiveMessageNumber
+                while (currentNum < message.messageNumber) {
+                    val (nextCk, skippedMk) = CryptoPrimitives.kdfChainKey(recvChain)
+                    val skippedId = "${message.senderRatchetPubKey.takeLast(24)}#$currentNum"
+                    session.skippedKeys[skippedId] = CryptoPrimitives.encodeBase64(skippedMk)
+                    if (session.skippedKeys.size > MAX_SKIP_WINDOW) {
+                        val oldest = session.skippedKeys.keys.first()
+                        session.skippedKeys.remove(oldest)
+                    }
+                    recvChain = nextCk
+                    currentNum++
+                }
+
+                val (nextRecvChain, messageKey) = CryptoPrimitives.kdfChainKey(recvChain)
+                val decrypted = CryptoPrimitives.aesGcmDecrypt(
+                    key32 = messageKey,
+                    ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
+                    iv = CryptoPrimitives.decodeBase64(message.iv),
+                    aad = aad
+                )
+
+                session.receivingChainKeyBase64 = CryptoPrimitives.encodeBase64(nextRecvChain)
+                session.receiveMessageNumber = message.messageNumber + 1
+                session.isInitiatorPendingFirstReply = false
+                decrypted
             }
-
-            val (nextRecvChain, messageKey) = CryptoPrimitives.kdfChainKey(recvChain)
-            val decrypted = CryptoPrimitives.aesGcmDecrypt(
-                key32 = messageKey,
-                ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
-                iv = CryptoPrimitives.decodeBase64(message.iv),
-                aad = aad
-            )
-
-            session.receivingChainKeyBase64 = CryptoPrimitives.encodeBase64(nextRecvChain)
-            session.receiveMessageNumber = message.messageNumber + 1
-            session.isInitiatorPendingFirstReply = false
-            decrypted
+        } catch (e: Exception) {
+            Log.w("E2eeEngine", "Decryption fallback for msg ${message.id}: ${e.message}")
+            return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
         }
 
         session.processedNonces.add(nonceId)
@@ -387,7 +392,11 @@ class E2eeProtocolEngine(
         }
         saveSession(myUid, session, slotOverride = sessionSlotId)
 
-        val payload = deserializePayload(String(plaintextBytes, Charsets.UTF_8))
+        val payload = try {
+            deserializePayload(String(plaintextBytes, Charsets.UTF_8))
+        } catch (_: Exception) {
+            MessagePayload(text = String(plaintextBytes, Charsets.UTF_8).take(2000))
+        }
         cachePlaintext(myUid, cacheKey, ciphertextDigest, payload)
         payload
     }

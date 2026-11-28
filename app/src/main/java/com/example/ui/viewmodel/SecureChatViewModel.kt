@@ -270,7 +270,6 @@ class SecureChatViewModel(
 
     fun ensureBackgroundServiceRunning() {
         SecureBackgroundService.start(appContext)
-        showSnackbar("Background protection active")
     }
 
     fun setInstantVoiceAccess(peerUid: String, enabled: Boolean) {
