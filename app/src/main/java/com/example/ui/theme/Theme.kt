@@ -79,18 +79,12 @@ val SecureChatShapes = Shapes(
 
 @Composable
 fun SecureChatTheme(
-    themeMode: String = "SYSTEM",
+    themeMode: String = "DARK",
     content: @Composable () -> Unit
 ) {
-    val darkTheme = when (themeMode) {
-        "DARK" -> true
-        "LIGHT" -> false
-        else -> isSystemInDarkTheme()
-    }
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
-
+    // Pure Dark Mode: Light mode permanently removed per user request
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = DarkColorScheme,
         typography = SecureChatTypography,
         shapes = SecureChatShapes,
         content = content

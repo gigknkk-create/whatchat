@@ -6,11 +6,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -41,6 +46,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Forward
@@ -59,8 +65,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -101,9 +107,15 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -193,6 +205,7 @@ fun ConversationScreen(
     var showInChatSearch by remember(conversationId) { mutableStateOf(false) }
     var inChatQuery by remember(conversationId) { mutableStateOf("") }
     var showReportDialog by remember { mutableStateOf(false) }
+    var showProfileDialog by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -254,7 +267,7 @@ fun ConversationScreen(
             onStartVideoCall = onStartVideoCall,
             onStartInstantVoice = onStartInstantVoice,
             onToggleInstantVoice = onToggleInstantVoice,
-            onInspectSafetyNumber = onInspectSafetyNumber,
+            onViewContact = { showProfileDialog = true },
             onClearHistory = onClearHistory,
             onToggleBlock = onToggleBlock,
             onShowReportDialog = { showReportDialog = true }
@@ -270,6 +283,7 @@ fun ConversationScreen(
             decryptedMediaCache = decryptedMediaCache,
             downloadingAttachmentIds = downloadingAttachmentIds,
             onLongPressMessage = { msg -> selectedMessageForActions = msg },
+            onReplyMessage = { msg -> replyTarget = msg },
             onLoadAttachment = onLoadAttachment,
             onViewFullImage = onViewFullImage,
             onDownloadAttachment = onDownloadAttachment,
@@ -454,6 +468,20 @@ fun ConversationScreen(
             }
         )
     }
+
+    if (showProfileDialog) {
+        ContactProfileDialog(
+            profile = conversationItem.peerProfile,
+            isSelfNotes = conversationItem.isSelfNotes,
+            isOnline = isPeerOnline,
+            statusSubtitle = statusSubtitle,
+            onStartAudioCall = onStartAudioCall,
+            onStartVideoCall = onStartVideoCall,
+            onBlockUser = onToggleBlock,
+            isBlocked = isBlocked,
+            onDismiss = { showProfileDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -477,7 +505,7 @@ private fun ChatHeader(
     onStartVideoCall: () -> Unit,
     onStartInstantVoice: () -> Unit,
     onToggleInstantVoice: (Boolean) -> Unit,
-    onInspectSafetyNumber: () -> Unit,
+    onViewContact: () -> Unit,
     onClearHistory: () -> Unit,
     onToggleBlock: () -> Unit,
     onShowReportDialog: () -> Unit
@@ -511,7 +539,7 @@ private fun ChatHeader(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onInspectSafetyNumber)
+                    .clickable(onClick = onViewContact)
                     .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -524,23 +552,12 @@ private fun ChatHeader(
                     isSelfNotes = isSelfNotes
                 )
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = peerTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.Lock,
-                            contentDescription = "Encrypted",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                    }
+                    Text(
+                        text = peerTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     if (statusSubtitle != null) {
                         Text(
                             text = statusSubtitle,
@@ -633,11 +650,11 @@ private fun ChatHeader(
                         }
                     )
                     DropdownMenuItem(
-                        text = { Text("Safety number") },
-                        leadingIcon = { Icon(Icons.Filled.VerifiedUser, null) },
+                        text = { Text("View contact") },
+                        leadingIcon = { Icon(Icons.Filled.Person, null) },
                         onClick = {
                             showOverflowMenu = false
-                            onInspectSafetyNumber()
+                            onViewContact()
                         }
                     )
                     DropdownMenuItem(
@@ -704,6 +721,7 @@ private fun MessageListPane(
     decryptedMediaCache: Map<String, ByteArray>,
     downloadingAttachmentIds: Map<String, Float>,
     onLongPressMessage: (DecryptedMessage) -> Unit,
+    onReplyMessage: (DecryptedMessage) -> Unit,
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
     onDownloadAttachment: (AttachmentMeta) -> Unit,
@@ -826,6 +844,7 @@ private fun MessageListPane(
                             decryptedBytes = msg.attachment?.let { decryptedMediaCache[it.attachmentId] },
                             downloadProgress = msg.attachment?.let { downloadingAttachmentIds[it.attachmentId] },
                             onLongPress = { if (!msg.deleted) onLongPressMessage(msg) },
+                            onReply = { onReplyMessage(msg) },
                             onLoadAttachment = onLoadAttachment,
                             onViewFullImage = onViewFullImage,
                             onDownloadAttachment = onDownloadAttachment
@@ -983,41 +1002,48 @@ private fun IsolatedMessageComposer(
                             )
                         }
 
-                        Box(
+                        BasicTextField(
+                            value = messageText,
+                            onValueChange = { next ->
+                                val wasBlank = messageText.isBlank()
+                                val nowBlank = next.isBlank()
+                                messageText = next
+                                if (!nowBlank || !wasBlank) {
+                                    onTypingChanged(!nowBlank)
+                                }
+                            },
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 16.5.sp,
+                                color = Color(0xFFE9EDEF),
+                                lineHeight = 22.sp
+                            ),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.Sentences,
+                                autoCorrectEnabled = true
+                            ),
+                            cursorBrush = SolidColor(Color(0xFF21C063)),
+                            maxLines = 6,
                             modifier = Modifier
                                 .weight(1f)
                                 .align(Alignment.CenterVertically)
-                                .padding(horizontal = 4.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (messageText.isEmpty()) {
-                                Text(
-                                    text = stringResource(R.string.message_input_hint),
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
-                                    color = iconTint
-                                )
-                            }
-                            BasicTextField(
-                                value = messageText,
-                                onValueChange = { next ->
-                                    val wasBlank = messageText.isBlank()
-                                    val nowBlank = next.isBlank()
-                                    messageText = next
-                                    if (!nowBlank || !wasBlank) {
-                                        onTypingChanged(!nowBlank)
+                                .padding(horizontal = 4.dp, vertical = 8.dp)
+                                .testTag("message_input_field"),
+                            decorationBox = { innerTextField ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (messageText.isEmpty()) {
+                                        Text(
+                                            text = stringResource(R.string.message_input_hint),
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = 16.5.sp,
+                                                color = iconTint,
+                                                lineHeight = 22.sp
+                                            )
+                                        )
                                     }
-                                },
-                                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 17.sp,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                ),
-                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                                maxLines = 5,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("message_input_field")
-                            )
-                        }
+                                    innerTextField()
+                                }
+                            }
+                        )
 
                         IconButton(
                             onClick = onOpenAttachmentSheet,
@@ -1132,6 +1158,7 @@ private fun MessageBubbleItem(
     decryptedBytes: ByteArray?,
     downloadProgress: Float?,
     onLongPress: () -> Unit,
+    onReply: () -> Unit,
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
     onDownloadAttachment: (AttachmentMeta) -> Unit
@@ -1153,6 +1180,11 @@ private fun MessageBubbleItem(
         MaterialTheme.colorScheme.onSurfaceVariant
     }
 
+    val offsetX = remember { Animatable(0f) }
+    val coroutineScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    var triggeredReply by remember { mutableStateOf(false) }
+
     LaunchedEffect(message.attachment?.attachmentId) {
         val att = message.attachment
         if (att != null && att.mimeType.startsWith("image/") && decryptedBytes == null) {
@@ -1160,10 +1192,71 @@ private fun MessageBubbleItem(
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerInput(message.id, message.deleted) {
+                if (message.deleted) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { triggeredReply = false },
+                    onDragEnd = {
+                        coroutineScope.launch {
+                            if (triggeredReply) {
+                                onReply()
+                            }
+                            offsetX.animateTo(0f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+                            triggeredReply = false
+                        }
+                    },
+                    onDragCancel = {
+                        coroutineScope.launch {
+                            offsetX.animateTo(0f)
+                            triggeredReply = false
+                        }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val newOffset = (offsetX.value + dragAmount).coerceIn(0f, 150f)
+                        coroutineScope.launch {
+                            offsetX.snapTo(newOffset)
+                        }
+                        if (newOffset > 80f && !triggeredReply) {
+                            triggeredReply = true
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        } else if (newOffset < 60f && triggeredReply) {
+                            triggeredReply = false
+                        }
+                    }
+                )
+            }
     ) {
+        if (offsetX.value > 8f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 8.dp)
+                    .size(34.dp)
+                    .background(
+                        if (triggeredReply) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Reply,
+                    contentDescription = "Reply",
+                    tint = if (triggeredReply) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) },
+            horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+        ) {
         Surface(
             shape = RoundedCornerShape(
                 topStart = 18.dp,
@@ -1423,4 +1516,5 @@ private fun MessageBubbleItem(
             }
         }
     }
+}
 }

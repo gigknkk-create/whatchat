@@ -20,12 +20,17 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +59,7 @@ import com.example.R
 import com.example.data.AttachmentMeta
 import com.example.data.ConversationListItem
 import com.example.data.MediaCryptoHelper
+import com.example.data.PublicProfile
 import com.example.ui.components.UserAvatar
 import com.example.ui.viewmodel.SafetyNumberInfo
 
@@ -243,6 +249,152 @@ fun ForwardMessageDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun ContactProfileDialog(
+    profile: PublicProfile?,
+    isSelfNotes: Boolean = false,
+    isOnline: Boolean = false,
+    statusSubtitle: String? = null,
+    onStartAudioCall: () -> Unit,
+    onStartVideoCall: () -> Unit,
+    onBlockUser: (() -> Unit)? = null,
+    isBlocked: Boolean = false,
+    onDismiss: () -> Unit
+) {
+    val displayName = if (isSelfNotes) "Saved Notes" else (profile?.displayName?.ifBlank { null } ?: "Contact")
+    val username = profile?.username?.takeIf { it.isNotBlank() } ?: "user"
+    val about = if (isSelfNotes) "Message yourself to keep notes, links, and media."
+                else (profile?.statusMessage?.takeIf { it.isNotBlank() } ?: "Hey there! I am using WhatChat.")
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+        title = null,
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                UserAvatar(
+                    displayName = displayName,
+                    avatarBase64 = profile?.avatarBase64,
+                    size = 96.dp,
+                    online = isOnline,
+                    isSelfNotes = isSelfNotes
+                )
+
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = displayName,
+                        style = MaterialTheme.typography.titleLarge,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = "@$username",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        textAlign = TextAlign.Center
+                    )
+                    if (statusSubtitle != null) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = statusSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isOnline) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (!isSelfNotes) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        IconButton(
+                            onClick = {
+                                onDismiss()
+                                onStartAudioCall()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Filled.Call,
+                                contentDescription = "Audio call",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                onDismiss()
+                                onStartVideoCall()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                        ) {
+                            Icon(
+                                Icons.Filled.Videocam,
+                                contentDescription = "Video call",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "About",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = about,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                if (!isSelfNotes && onBlockUser != null) {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onBlockUser()
+                        },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = if (isBlocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Block,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (isBlocked) "Unblock Contact" else "Block Contact")
+                    }
+                }
+            }
         }
     )
 }

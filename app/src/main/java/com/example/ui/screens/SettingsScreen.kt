@@ -330,20 +330,26 @@ fun SettingsScreen(
         // Appearance
         item {
             SettingsSectionLabel("Appearance")
-            val currentTheme = userPrivate?.themeMode ?: "SYSTEM"
-            Row(
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
             ) {
-                listOf("SYSTEM" to "System", "LIGHT" to "Light", "DARK" to "Dark").forEach { (mode, label) ->
-                    FilterChip(
-                        selected = currentTheme == mode,
-                        onClick = { onUpdateSettings(null, null, null, null, null, null, mode) },
-                        label = { Text(label) },
-                        modifier = Modifier.testTag("theme_${mode.lowercase()}")
-                    )
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Theme", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Dark Mode (Always On)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
             Spacer(Modifier.height(8.dp))

@@ -58,6 +58,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -381,14 +382,17 @@ private fun AuthenticatedSecureChatHost(
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
+            val job = launch {
+                snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+            }
+            delay(1500L)
+            snackbarHostState.currentSnackbarData?.dismiss()
+            job.cancel()
             viewModel.clearSnackbar()
         }
     }
 
-    val themeMode = (userPrivateState as? UiState.Success)?.data?.themeMode ?: "SYSTEM"
-
-    SecureChatTheme(themeMode = themeMode) {
+    SecureChatTheme(themeMode = "DARK") {
         when (val privState = userPrivateState) {
             is UiState.Loading -> {
                 var showSlowHint by remember { mutableStateOf(false) }

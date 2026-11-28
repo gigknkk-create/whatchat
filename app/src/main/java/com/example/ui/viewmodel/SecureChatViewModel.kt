@@ -566,7 +566,7 @@ class SecureChatViewModel(
             peerProfile = profile,
             preference = ChatPreference(conversationId = convId),
             isSelfNotes = isSelf,
-            previewText = if (isSelf) "Personal notes" else "End-to-end encrypted",
+            previewText = if (isSelf) "Personal notes" else "",
             isPeerTyping = false,
             lastTimestampMillis = System.currentTimeMillis()
         )
@@ -721,7 +721,6 @@ class SecureChatViewModel(
     fun deleteMessage(conversationId: String, messageId: String) {
         viewModelScope.launch {
             repository.deleteEncryptedMessage(conversationId, messageId)
-                .onSuccess { showSnackbar("Message deleted") }
                 .onFailure { showSnackbar(it.message ?: "Failed to delete message") }
         }
     }
