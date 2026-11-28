@@ -1,0 +1,1300 @@
+package com.example.session
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.content.ContextCompat
+import com.example.crypto.LocalIdentityState
+import com.example.data.ActiveCallUiState
+import com.example.data.BlockedUser
+import com.example.data.CallHistoryItem
+import com.example.data.CallSession
+import com.example.data.ChatPreference
+import com.example.data.Conversation
+import com.example.data.EncryptedMessage
+import com.example.data.MessagePayload
+import com.example.data.PublicProfile
+import com.example.data.SecureChatRepository
+import com.example.data.UiState
+import com.example.data.UserContact
+import com.example.data.UserDevice
+import com.example.data.UserPrivate
+import com.example.notifications.SecureNotificationHelper
+import com.example.service.CallForegroundService
+import com.example.service.SecureBackgroundService
+import com.example.webrtc.CallTonePlayer
+import com.example.webrtc.WebRtcCallManager
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.IceCandidate
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Pure policy helper for deciding whether an incoming encrypted message should raise
+ * a local notification while avoiding duplicates and respecting privacy/mute/foreground state.
+ */
+object BackgroundNotificationPolicy {
+    fun shouldNotifyForMessage(
+        messageId: String,
+        senderUid: String,
+        myUid: String,
+        status: String,
+        deleted: Boolean,
+        createdAtMillis: Long,
+        clearedAtMillis: Long,
+        isConversationVisibleInForeground: Boolean,
+        isSenderBlocked: Boolean,
+        isConversationMuted: Boolean,
+        notificationsEnabled: Boolean,
+        alreadyNotifiedIds: Set<String>
+    ): Boolean {
+        if (senderUid == myUid || senderUid.isBlank()) return false
+        if (deleted) return false
+        if (status == "READ") return false
+        if (clearedAtMillis > 0L && createdAtMillis <= clearedAtMillis) return false
+        if (isConversationVisibleInForeground) return false
+        if (isSenderBlocked || isConversationMuted || !notificationsEnabled) return false
+        if (alreadyNotifiedIds.contains(messageId)) return false
+        return true
+    }
+
+    fun formatMessageNotificationPreview(
+        messageKind: String,
+        plaintext: String,
+        attachmentFileName: String?
+    ): String = when (messageKind) {
+        "IMAGE" -> if (plaintext.isNotBlank()) "Photo: $plaintext" else "Encrypted photo"
+        "FILE" -> "File: ${attachmentFileName ?: "Document"}"
+        else -> plaintext.ifBlank { "New encrypted message" }
+    }
+}
+
+/**
+ * Process-scoped coordinator shared by SecureBackgroundService, CallForegroundService,
+ * BroadcastReceivers, and SecureChatViewModel.
+ *
+ * Keeping one coordinator inside the Application process guarantees:
+ * 1. Firestore listeners for messages, calls, and Instant Voice stay active when the UI closes.
+ * 2. Exactly one E2eeProtocolEngine & Double Ratchet state exists per user (zero ratchet desync).
+ * 3. WebRTC calls and ringtones survive Activity recreation, lockscreen transitions, and PiP.
+ */
+class SecureChatSessionCoordinator(
+    private val appContext: Context,
+    val repository: SecureChatRepository,
+    val notificationHelper: SecureNotificationHelper,
+    val webRtcManager: WebRtcCallManager,
+    val callTonePlayer: CallTonePlayer,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val convSyncMutexes = ConcurrentHashMap<String, Mutex>()
+    private val observedPeerProfileJobs = ConcurrentHashMap<String, Job>()
+
+    private var activeUserUid: String? = null
+    private var userSessionJob: Job? = null
+    private var presenceHeartbeatJob: Job? = null
+    private var callTimerJob: Job? = null
+    private var callSignalingJob: Job? = null
+    private var iceObserverJob: Job? = null
+    private val processedRemoteIceIds = mutableSetOf<String>()
+    private var remoteAnswerApplied = false
+
+    private val notifiedCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val autoAcceptedCallIds = ConcurrentHashMap.newKeySet<String>()
+
+    private val _currentUserId = MutableStateFlow<String?>(auth.currentUser?.uid)
+    val currentUserId: StateFlow<String?> = _currentUserId.asStateFlow()
+
+    private val _isAppInForeground = MutableStateFlow(false)
+    val isAppInForeground: StateFlow<Boolean> = _isAppInForeground.asStateFlow()
+
+    private val _visibleConversationId = MutableStateFlow<String?>(null)
+    val visibleConversationId: StateFlow<String?> = _visibleConversationId.asStateFlow()
+
+    private val _isBackgroundServiceRunning = MutableStateFlow(false)
+    val isBackgroundServiceRunning: StateFlow<Boolean> = _isBackgroundServiceRunning.asStateFlow()
+
+    private val _localIdentity = MutableStateFlow<LocalIdentityState?>(null)
+    val localIdentity: StateFlow<LocalIdentityState?> = _localIdentity.asStateFlow()
+
+    private val _userPrivateState = MutableStateFlow<UiState<UserPrivate?>>(UiState.Loading)
+    val userPrivateState: StateFlow<UiState<UserPrivate?>> = _userPrivateState.asStateFlow()
+
+    private val _myPublicProfile = MutableStateFlow<PublicProfile?>(null)
+    val myPublicProfile: StateFlow<PublicProfile?> = _myPublicProfile.asStateFlow()
+
+    private val _contacts = MutableStateFlow<List<UserContact>>(emptyList())
+    val contacts: StateFlow<List<UserContact>> = _contacts.asStateFlow()
+
+    private val _devices = MutableStateFlow<List<UserDevice>>(emptyList())
+    val devices: StateFlow<List<UserDevice>> = _devices.asStateFlow()
+
+    private val _blockedUsers = MutableStateFlow<List<BlockedUser>>(emptyList())
+    val blockedUsers: StateFlow<List<BlockedUser>> = _blockedUsers.asStateFlow()
+
+    private val _trustedCallerUids = MutableStateFlow<Set<String>>(emptySet())
+    val trustedCallerUids: StateFlow<Set<String>> = _trustedCallerUids.asStateFlow()
+
+    private val _trustedLoaded = MutableStateFlow(false)
+    private val _blockedLoaded = MutableStateFlow(false)
+
+    private val _rawConversations = MutableStateFlow<UiState<List<Conversation>>>(UiState.Loading)
+    val rawConversations: StateFlow<UiState<List<Conversation>>> = _rawConversations.asStateFlow()
+
+    private val _chatPreferences = MutableStateFlow<Map<String, ChatPreference>>(emptyMap())
+    val chatPreferences: StateFlow<Map<String, ChatPreference>> = _chatPreferences.asStateFlow()
+
+    private val _rawCalls = MutableStateFlow<List<CallSession>>(emptyList())
+    val rawCalls: StateFlow<List<CallSession>> = _rawCalls.asStateFlow()
+
+    private val _profileCache = MutableStateFlow<Map<String, PublicProfile>>(emptyMap())
+    val profileCache: StateFlow<Map<String, PublicProfile>> = _profileCache.asStateFlow()
+
+    private val _activeCall = MutableStateFlow<ActiveCallUiState?>(null)
+    val activeCall: StateFlow<ActiveCallUiState?> = _activeCall.asStateFlow()
+
+    private val _incomingCall = MutableStateFlow<CallHistoryItem?>(null)
+    val incomingCall: StateFlow<CallHistoryItem?> = _incomingCall.asStateFlow()
+
+    private val _presenceClockMillis = MutableStateFlow(System.currentTimeMillis())
+    val presenceClockMillis: StateFlow<Long> = _presenceClockMillis.asStateFlow()
+
+    private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
+
+    private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+        val uid = firebaseAuth.currentUser?.uid
+        scope.launch {
+            handleAuthUserChanged(uid)
+        }
+    }
+
+    init {
+        auth.addAuthStateListener(authListener)
+        scope.launch {
+            handleAuthUserChanged(auth.currentUser?.uid)
+        }
+    }
+
+    fun ensureListeningForCurrentUser() {
+        val uid = auth.currentUser?.uid
+        scope.launch {
+            handleAuthUserChanged(uid)
+        }
+    }
+
+    fun onBackgroundServiceStateChanged(running: Boolean) {
+        _isBackgroundServiceRunning.value = running
+    }
+
+    fun setVisibleConversationId(conversationId: String?) {
+        _visibleConversationId.value = conversationId
+        if (conversationId != null) {
+            notificationHelper.cancelConversationNotification(conversationId)
+        }
+    }
+
+    fun onAppForegroundStateChanged(inForeground: Boolean) {
+        _isAppInForeground.value = inForeground
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+
+        val uid = activeUserUid
+        if (inForeground) {
+            _presenceClockMillis.value = System.currentTimeMillis()
+            if (uid != null) {
+                SecureBackgroundService.start(appContext)
+                presenceHeartbeatJob = scope.launch(Dispatchers.IO) {
+                    while (isActive) {
+                        repository.updatePresence(true)
+                        delay(PRESENCE_HEARTBEAT_MS)
+                    }
+                }
+            }
+            val currentCall = _activeCall.value
+            if (currentCall != null) {
+                webRtcManager.refreshLocalMicrophoneIfNeeded(muted = currentCall.isMuted)
+                if (currentCall.call.status == "ACTIVE") {
+                    CallForegroundService.start(
+                        context = appContext,
+                        callId = currentCall.call.id,
+                        peerName = currentCall.peerProfile?.displayName ?: "Contact",
+                        isVideo = currentCall.call.callType == "VIDEO",
+                        isInstantVoice = currentCall.call.callType == "INSTANT_AUDIO"
+                    )
+                }
+            }
+        } else {
+            if (uid != null) {
+                scope.launch(Dispatchers.IO) {
+                    repository.updatePresence(false)
+                }
+            }
+        }
+    }
+
+    private suspend fun handleAuthUserChanged(uid: String?) {
+        if (uid == activeUserUid) {
+            if (uid != null && _isAppInForeground.value && !_isBackgroundServiceRunning.value) {
+                SecureBackgroundService.start(appContext)
+            }
+            return
+        }
+
+        // Tear down prior user listeners cleanly
+        userSessionJob?.cancel()
+        userSessionJob = null
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+        observedPeerProfileJobs.values.forEach { it.cancel() }
+        observedPeerProfileJobs.clear()
+        cleanupActiveCallResources()
+        _activeCall.value = null
+        _incomingCall.value = null
+        notifiedCallIds.clear()
+        autoAcceptedCallIds.clear()
+
+        activeUserUid = uid
+        _currentUserId.value = uid
+
+        if (uid == null) {
+            _localIdentity.value = null
+            _userPrivateState.value = UiState.Loading
+            _myPublicProfile.value = null
+            _contacts.value = emptyList()
+            _devices.value = emptyList()
+            _blockedUsers.value = emptyList()
+            _trustedCallerUids.value = emptySet()
+            _trustedLoaded.value = false
+            _blockedLoaded.value = false
+            _rawConversations.value = UiState.Loading
+            _chatPreferences.value = emptyMap()
+            _rawCalls.value = emptyList()
+            _profileCache.value = emptyMap()
+            SecureBackgroundService.stop(appContext)
+            CallForegroundService.stop(appContext)
+            return
+        }
+
+        _userPrivateState.value = UiState.Loading
+        _rawConversations.value = UiState.Loading
+        _trustedLoaded.value = false
+        _blockedLoaded.value = false
+
+        if (_isAppInForeground.value) {
+            SecureBackgroundService.start(appContext)
+        }
+
+        userSessionJob = scope.launch {
+            launch {
+                _localIdentity.value = withContext(Dispatchers.IO) {
+                    runCatching { repository.e2ee.getOrCreateLocalIdentity(uid) }.getOrNull()
+                }
+            }
+
+            launch {
+                while (isActive) {
+                    delay(PRESENCE_UI_TICK_MS)
+                    _presenceClockMillis.value = System.currentTimeMillis()
+                }
+            }
+
+            launch {
+                repository.observeUserPrivate(uid)
+                    .catch { err ->
+                        _userPrivateState.value = unwrapFirestoreFlowError(err, "Failed to load account profile")
+                    }
+                    .collect { profile ->
+                        _userPrivateState.value = UiState.Success(profile)
+                    }
+            }
+
+            launch {
+                repository.observePublicProfile(uid)
+                    .catch { err -> unwrapFirestoreFlowError<PublicProfile?>(err, "Failed to observe profile") }
+                    .collect { profile -> _myPublicProfile.value = profile }
+            }
+
+            launch {
+                repository.observeContacts(uid)
+                    .catch { err -> unwrapFirestoreFlowError<List<UserContact>>(err, "Failed to observe contacts") }
+                    .collect { list ->
+                        _contacts.value = list
+                        list.forEach { contact ->
+                            if (contact.contactUid.isNotBlank() && contact.contactUid != uid) {
+                                fetchPeerProfileIfNeeded(contact.contactUid)
+                            }
+                        }
+                    }
+            }
+
+            launch {
+                repository.observeDevices(uid)
+                    .catch { err -> unwrapFirestoreFlowError<List<UserDevice>>(err, "Failed to observe devices") }
+                    .collect { _devices.value = it }
+            }
+
+            launch {
+                repository.observeBlockedUsers(uid)
+                    .catch { err -> unwrapFirestoreFlowError<List<BlockedUser>>(err, "Failed to observe blocked users") }
+                    .collect { list ->
+                        _blockedUsers.value = list
+                        _blockedLoaded.value = true
+                    }
+            }
+
+            launch {
+                repository.observeTrustedCallers(uid)
+                    .catch { err -> unwrapFirestoreFlowError<Any>(err, "Failed to observe trusted callers") }
+                    .collect { map ->
+                        _trustedCallerUids.value = map.filterValues { it.enabled }.keys
+                        _trustedLoaded.value = true
+                    }
+            }
+
+            launch {
+                repository.observeChatPreferences(uid)
+                    .catch { err -> unwrapFirestoreFlowError<Map<String, ChatPreference>>(err, "Failed to load preferences") }
+                    .collect { _chatPreferences.value = it }
+            }
+
+            launch {
+                repository.observeConversations(uid)
+                    .catch { err ->
+                        _rawConversations.value = unwrapFirestoreFlowError(err, "Failed to load conversations")
+                    }
+                    .collect { list ->
+                        _rawConversations.value = UiState.Success(list)
+                        handleConversationUpdates(uid, list)
+                    }
+            }
+
+            launch {
+                repository.observeCalls(uid)
+                    .catch { err -> unwrapFirestoreFlowError<List<CallSession>>(err, "Failed to load calls") }
+                    .collect { _rawCalls.value = it }
+            }
+
+            // Always-on incoming call, Instant Voice, and missed-call signal loop
+            launch {
+                combine(
+                    _rawCalls,
+                    _trustedCallerUids,
+                    _blockedUsers,
+                    _trustedLoaded,
+                    _blockedLoaded
+                ) { calls, trustedUids, blockedList, trustedReady, blockedReady ->
+                    CallEvaluationInput(calls, trustedUids, blockedList, trustedReady, blockedReady)
+                }.collect { input ->
+                    processCallSignals(uid, input)
+                }
+            }
+        }
+    }
+
+    private data class CallEvaluationInput(
+        val calls: List<CallSession>,
+        val trustedUids: Set<String>,
+        val blockedList: List<BlockedUser>,
+        val trustedReady: Boolean,
+        val blockedReady: Boolean
+    )
+
+    // -------------------------------------------------------------------------
+    // Background Encrypted Message Decryption, Delivery Acks & Notifications
+    // -------------------------------------------------------------------------
+
+    private fun handleConversationUpdates(uid: String, conversations: List<Conversation>) {
+        conversations.forEach { conv ->
+            val peerUid = conv.participantUids.firstOrNull { it != uid } ?: uid
+            if (peerUid != uid) {
+                fetchPeerProfileIfNeeded(peerUid)
+            }
+            val senderUid = conv.lastMessageSenderUid
+            if (senderUid.isNullOrBlank() || senderUid == uid) return@forEach
+
+            val lastMsgMs = conv.lastMessageAt?.toDate()?.time ?: 0L
+            if (lastMsgMs <= 0L) return@forEach
+
+            val isVisible = _isAppInForeground.value && _visibleConversationId.value == conv.id
+            if (isVisible) {
+                setLastSyncedMessageTs(uid, conv.id, lastMsgMs)
+                return@forEach
+            }
+
+            if (lastMsgMs > getLastSyncedMessageTs(uid, conv.id)) {
+                scope.launch(Dispatchers.IO) {
+                    syncUnreadMessagesForConversation(uid, conv.id, peerUid, lastMsgMs)
+                }
+            }
+        }
+    }
+
+    private suspend fun syncUnreadMessagesForConversation(
+        uid: String,
+        conversationId: String,
+        peerUid: String,
+        latestConvTs: Long
+    ) {
+        val mutex = convSyncMutexes.getOrPut(conversationId) { Mutex() }
+        mutex.withLock {
+            if (latestConvTs <= getLastSyncedMessageTs(uid, conversationId)) return
+            val messages = repository.getMessagesForConversation(conversationId, uid).getOrNull() ?: return
+
+            val pref = _chatPreferences.value[conversationId]
+            val clearedAt = pref?.clearedAtMillis ?: 0L
+            val settings = (_userPrivateState.value as? UiState.Success)?.data
+            val notificationsEnabled = settings?.notificationsEnabled != false
+            val showPreview = settings?.messagePreviewEnabled == true
+            val isBlocked = _blockedUsers.value.any { it.blockedUid == peerUid }
+            val isMuted = pref?.muted == true
+            val alreadyNotified = loadNotifiedMessageIds(uid)
+
+            val toMarkDelivered = mutableListOf<String>()
+            val newlyNotifiable = mutableListOf<Pair<EncryptedMessage, MessagePayload>>()
+            var totalUnread = 0
+
+            messages.forEach { enc ->
+                val ts = enc.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                if (clearedAt > 0L && ts <= clearedAt) return@forEach
+
+                val isIncoming = enc.senderUid != uid
+                if (isIncoming && !enc.deleted && enc.status != "READ") {
+                    totalUnread++
+                }
+
+                // Decrypt sequentially using the single shared E2eeProtocolEngine
+                val payload = try {
+                    repository.e2ee.decryptMessage(uid, enc)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Background decrypt failed for ${enc.id}: ${e.message}")
+                    MessagePayload(text = "New encrypted message")
+                }
+
+                if (isIncoming && enc.status == "SENT") {
+                    toMarkDelivered.add(enc.id)
+                }
+
+                val isVisibleNow = _isAppInForeground.value && _visibleConversationId.value == conversationId
+                if (BackgroundNotificationPolicy.shouldNotifyForMessage(
+                        messageId = enc.id,
+                        senderUid = enc.senderUid,
+                        myUid = uid,
+                        status = enc.status,
+                        deleted = enc.deleted,
+                        createdAtMillis = ts,
+                        clearedAtMillis = clearedAt,
+                        isConversationVisibleInForeground = isVisibleNow,
+                        isSenderBlocked = isBlocked,
+                        isConversationMuted = isMuted,
+                        notificationsEnabled = notificationsEnabled,
+                        alreadyNotifiedIds = alreadyNotified
+                    )
+                ) {
+                    newlyNotifiable.add(enc to payload)
+                    alreadyNotified.add(enc.id)
+                }
+            }
+
+            messages.lastOrNull()?.let { last ->
+                val lastPayload = runCatching { repository.e2ee.decryptMessage(uid, last) }.getOrNull()
+                val preview = when {
+                    last.deleted -> "Message deleted"
+                    last.messageKind == "IMAGE" -> if (!lastPayload?.text.isNullOrBlank()) "Photo: ${lastPayload.text}" else "Encrypted photo"
+                    last.messageKind == "FILE" -> "File: ${lastPayload?.attachment?.fileName ?: "Document"}"
+                    else -> lastPayload?.text ?: "Message"
+                }
+                repository.e2ee.setLastCachedPreview(uid, conversationId, preview)
+            }
+
+            if (toMarkDelivered.isNotEmpty()) {
+                repository.markMessagesAsDelivered(conversationId, toMarkDelivered)
+            }
+
+            if (newlyNotifiable.isNotEmpty()) {
+                saveNotifiedMessageIds(uid, alreadyNotified)
+                val targetUnread = totalUnread.toLong()
+                if (targetUnread > 0L && pref?.unreadCount != targetUnread) {
+                    repository.upsertChatPreference(
+                        conversationId = conversationId,
+                        unreadCount = targetUnread,
+                        hidden = false
+                    )
+                }
+
+                if (!(_isAppInForeground.value && _visibleConversationId.value == conversationId)) {
+                    val senderName = resolvePeerDisplayName(peerUid)
+                    val (latestEnc, latestPayload) = newlyNotifiable.last()
+                    val previewText = BackgroundNotificationPolicy.formatMessageNotificationPreview(
+                        messageKind = latestEnc.messageKind,
+                        plaintext = latestPayload.text,
+                        attachmentFileName = latestPayload.attachment?.fileName
+                    )
+                    notificationHelper.showNewMessageNotification(
+                        conversationId = conversationId,
+                        senderName = senderName,
+                        decryptedPreview = previewText,
+                        showPreview = showPreview
+                    )
+                }
+            }
+
+            setLastSyncedMessageTs(uid, conversationId, latestConvTs)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Incoming Calls, Instant Voice & Signaling
+    // -------------------------------------------------------------------------
+
+    private suspend fun processCallSignals(uid: String, input: CallEvaluationInput) {
+        val calls = input.calls
+        val settings = (_userPrivateState.value as? UiState.Success)?.data
+        val nowMs = System.currentTimeMillis()
+
+        // 1. Incoming ringing calls
+        val ringingIncoming = calls.firstOrNull {
+            val ageMs = nowMs - (it.createdAt?.toDate()?.time ?: nowMs)
+            it.calleeUid == uid &&
+                it.callerUid != uid &&
+                it.status == "RINGING" &&
+                ageMs < 180_000L &&
+                _activeCall.value?.call?.id != it.id
+        }
+
+        if (ringingIncoming != null) {
+            val isInstantCall = ringingIncoming.callType == "INSTANT_AUDIO"
+            if (isInstantCall && (!input.trustedReady || !input.blockedReady)) {
+                // Wait for trusted_callers & blocked snapshots before deciding ring vs instant auto-connect
+                return
+            }
+
+            val peer = resolvePeerProfile(ringingIncoming.callerUid)
+            fetchPeerProfileIfNeeded(ringingIncoming.callerUid)
+
+            val isTrustedCaller = input.trustedUids.contains(ringingIncoming.callerUid)
+            val isBlockedCaller = input.blockedList.any { it.blockedUid == ringingIncoming.callerUid }
+            val hasAudioPerm = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+
+            if (isBlockedCaller) {
+                // Silently ignore blocked callers
+                return
+            }
+
+            if (isInstantCall && isTrustedCaller && hasAudioPerm) {
+                _incomingCall.value = null
+                if (autoAcceptedCallIds.add(ringingIncoming.id) && _activeCall.value == null) {
+                    callTonePlayer.playInstantDropInChime()
+                    val callerName = peer?.displayName ?: "Trusted Contact"
+                    notificationHelper.showInstantVoiceLaunchNotification(
+                        callId = ringingIncoming.id,
+                        callerName = callerName
+                    )
+                    scope.launch {
+                        runWithShortWakeLock("InstantVoiceConnect") {
+                            if (!_isAppInForeground.value) {
+                                withTimeoutOrNull(350L) {
+                                    _isAppInForeground.first { it }
+                                }
+                            }
+                            autoAcceptInstantVoiceCall(uid, ringingIncoming, peer)
+                        }
+                    }
+                }
+            } else if (!autoAcceptedCallIds.contains(ringingIncoming.id)) {
+                _incomingCall.value = CallHistoryItem(
+                    call = ringingIncoming,
+                    peerProfile = peer,
+                    isOutgoing = false,
+                    timestampMillis = ringingIncoming.createdAt?.toDate()?.time ?: nowMs
+                )
+                callTonePlayer.startIncomingRingtone()
+                if (notifiedCallIds.add(ringingIncoming.id) && (settings?.callNotificationsEnabled != false)) {
+                    notificationHelper.showIncomingCallNotification(
+                        callId = ringingIncoming.id,
+                        callerName = peer?.displayName ?: "SecureChat Contact",
+                        isVideo = ringingIncoming.callType == "VIDEO"
+                    )
+                }
+            }
+        } else {
+            val previousIncoming = _incomingCall.value
+            if (previousIncoming != null) {
+                notificationHelper.cancelCallNotification(previousIncoming.call.id)
+                _incomingCall.value = null
+                if (_activeCall.value == null) {
+                    callTonePlayer.stopAll()
+                }
+            }
+        }
+
+        // 2. Sync active call status if remote answered or ended
+        val currentActive = _activeCall.value
+        if (currentActive != null) {
+            val remote = calls.firstOrNull { it.id == currentActive.call.id }
+            if (remote != null) {
+                if (remote.status in listOf("ENDED", "DECLINED", "MISSED")) {
+                    cleanupActiveCallResources()
+                    _activeCall.value = null
+                    if (remote.status == "DECLINED") {
+                        emitSnackbar("Call declined")
+                    }
+                } else if (remote.status != currentActive.call.status) {
+                    if (remote.status == "ACTIVE") {
+                        callTonePlayer.stopAll()
+                        notificationHelper.cancelCallNotification(remote.id)
+                        startCallTimer()
+                        CallForegroundService.start(
+                            context = appContext,
+                            callId = remote.id,
+                            peerName = currentActive.peerProfile?.displayName ?: "Contact",
+                            isVideo = remote.callType == "VIDEO",
+                            isInstantVoice = remote.callType == "INSTANT_AUDIO"
+                        )
+                    }
+                    _activeCall.update { it?.copy(call = remote) }
+                }
+            }
+        }
+
+        // 3. Missed call notifications
+        calls.filter {
+            it.calleeUid == uid && it.status == "MISSED" &&
+                notifiedCallIds.add("missed_${it.id}")
+        }.forEach { missed ->
+            notificationHelper.cancelCallNotification(missed.id)
+            val peerName = resolvePeerDisplayName(missed.callerUid)
+            if (settings?.callNotificationsEnabled != false) {
+                notificationHelper.showMissedCallNotification(
+                    callId = missed.id,
+                    callerName = peerName,
+                    isVideo = missed.callType == "VIDEO"
+                )
+            }
+        }
+    }
+
+    fun startCall(conversationId: String, peerUid: String, callType: String) {
+        val uid = activeUserUid ?: return
+        scope.launch {
+            cleanupActiveCallResources()
+            val isVideo = callType == "VIDEO"
+            val isInstantVoice = callType == "INSTANT_AUDIO"
+            val speakerDefault = isVideo || isInstantVoice
+            val peer = resolvePeerProfile(peerUid)
+
+            if (peerUid == uid) {
+                webRtcManager.startSelfPreview(isVideo = isVideo)
+                repository.startCallSession(conversationId, peerUid, callType, offerSdp = null)
+                    .onSuccess { session ->
+                        _activeCall.value = ActiveCallUiState(
+                            call = session,
+                            peerProfile = peer,
+                            isOutgoing = true,
+                            isSpeakerOn = speakerDefault,
+                            isCameraEnabled = isVideo
+                        )
+                        delay(500L)
+                        repository.acceptCallSession(session.id, "v=0\r\ns=SelfTest")
+                        _activeCall.update { it?.copy(call = session.copy(status = "ACTIVE")) }
+                        startCallTimer()
+                        CallForegroundService.start(
+                            context = appContext,
+                            callId = session.id,
+                            peerName = peer?.displayName ?: "Saved Notes",
+                            isVideo = isVideo,
+                            isInstantVoice = false
+                        )
+                    }
+                    .onFailure {
+                        cleanupActiveCallResources()
+                        emitSnackbar(friendlyError(it, "Unable to start call"))
+                    }
+                return@launch
+            }
+
+            val participants = listOf(uid, peerUid).sorted()
+            val pendingLocalIce = mutableListOf<IceCandidate>()
+            var activeCallId: String? = null
+            val iceBufferLock = Any()
+
+            val offerResult = webRtcManager.createOutgoingOffer(
+                isVideo = isVideo,
+                speakerDefault = speakerDefault
+            ) { candidate ->
+                val cid = synchronized(iceBufferLock) {
+                    if (activeCallId == null) {
+                        pendingLocalIce.add(candidate)
+                        null
+                    } else activeCallId
+                }
+                if (cid != null) {
+                    scope.launch {
+                        repository.addIceCandidate(
+                            callId = cid,
+                            participantUids = participants,
+                            sdpMid = candidate.sdpMid ?: "0",
+                            sdpMLineIndex = candidate.sdpMLineIndex,
+                            candidate = candidate.sdp
+                        )
+                    }
+                }
+            }
+
+            val offerSdp = offerResult.getOrElse { err ->
+                cleanupActiveCallResources()
+                emitSnackbar(friendlyError(err, "Could not start call media"))
+                return@launch
+            }
+
+            repository.startCallSession(conversationId, peerUid, callType, offerSdp = offerSdp)
+                .onSuccess { session ->
+                    val toUpload = synchronized(iceBufferLock) {
+                        activeCallId = session.id
+                        val copy = pendingLocalIce.toList()
+                        pendingLocalIce.clear()
+                        copy
+                    }
+                    _activeCall.value = ActiveCallUiState(
+                        call = session,
+                        peerProfile = peer,
+                        isOutgoing = true,
+                        isSpeakerOn = speakerDefault,
+                        isCameraEnabled = isVideo
+                    )
+                    if (isInstantVoice) {
+                        callTonePlayer.playInstantDropInChime()
+                    } else {
+                        callTonePlayer.startOutgoingRingback()
+                    }
+                    CallForegroundService.start(
+                        context = appContext,
+                        callId = session.id,
+                        peerName = peer?.displayName ?: "Contact",
+                        isVideo = isVideo,
+                        isInstantVoice = isInstantVoice
+                    )
+                    toUpload.forEach { candidate ->
+                        scope.launch {
+                            repository.addIceCandidate(
+                                callId = session.id,
+                                participantUids = participants,
+                                sdpMid = candidate.sdpMid ?: "0",
+                                sdpMLineIndex = candidate.sdpMLineIndex,
+                                candidate = candidate.sdp
+                            )
+                        }
+                    }
+                    startWebRtcSignalingObservers(uid, session.id, isCaller = true)
+                }
+                .onFailure { err ->
+                    cleanupActiveCallResources()
+                    emitSnackbar(friendlyError(err, "Unable to start call"))
+                }
+        }
+    }
+
+    private suspend fun autoAcceptInstantVoiceCall(
+        uid: String,
+        call: CallSession,
+        peer: PublicProfile?
+    ) {
+        cleanupActiveCallResources()
+        _incomingCall.value = null
+
+        _activeCall.value = ActiveCallUiState(
+            call = call,
+            peerProfile = peer,
+            isOutgoing = false,
+            isMuted = false,
+            isSpeakerOn = true,
+            isCameraEnabled = false
+        )
+
+        val participants = call.participantUids.ifEmpty {
+            listOf(call.callerUid, call.calleeUid).sorted()
+        }
+
+        val offerSdp = call.offerSdp?.takeIf { it.contains("v=0") && it.contains("m=") }
+            ?: withTimeoutOrNull(5000L) {
+                repository.observeCallSession(call.id, uid)
+                    .firstOrNull { session ->
+                        val sdp = session?.offerSdp
+                        !sdp.isNullOrBlank() && sdp.contains("m=")
+                    }?.offerSdp
+            }
+
+        if (offerSdp.isNullOrBlank()) {
+            cleanupActiveCallResources()
+            _activeCall.value = null
+            repository.finishCallSession(call.id, "MISSED", 0L)
+            emitSnackbar("Instant voice offer expired or unavailable.")
+            return
+        }
+
+        val answerResult = webRtcManager.acceptIncomingOffer(
+            offerSdp = offerSdp,
+            isVideo = false,
+            speakerDefault = true
+        ) { candidate ->
+            scope.launch {
+                repository.addIceCandidate(
+                    callId = call.id,
+                    participantUids = participants,
+                    sdpMid = candidate.sdpMid ?: "0",
+                    sdpMLineIndex = candidate.sdpMLineIndex,
+                    candidate = candidate.sdp
+                )
+            }
+        }
+
+        val answerSdp = answerResult.getOrElse { err ->
+            cleanupActiveCallResources()
+            _activeCall.value = null
+            emitSnackbar(friendlyError(err, "Could not connect instant voice"))
+            return
+        }
+
+        repository.acceptCallSession(call.id, answerSdp)
+            .onSuccess {
+                _activeCall.update { current ->
+                    current?.copy(
+                        call = call.copy(status = "ACTIVE", answerSdp = answerSdp),
+                        isSpeakerOn = true
+                    )
+                }
+                startWebRtcSignalingObservers(uid, call.id, isCaller = false)
+                startCallTimer()
+                if (_isAppInForeground.value) {
+                    CallForegroundService.start(
+                        context = appContext,
+                        callId = call.id,
+                        peerName = peer?.displayName ?: "Contact",
+                        isVideo = false,
+                        isInstantVoice = true
+                    )
+                }
+            }
+            .onFailure { err ->
+                cleanupActiveCallResources()
+                _activeCall.value = null
+                emitSnackbar(friendlyError(err, "Could not connect instant voice"))
+            }
+    }
+
+    fun acceptIncomingCall(item: CallHistoryItem) {
+        val uid = activeUserUid ?: return
+        scope.launch {
+            callTonePlayer.stopAll()
+            cleanupActiveCallResources()
+            notificationHelper.cancelCallNotification(item.call.id)
+            val isVideo = item.call.callType == "VIDEO"
+            val isInstantVoice = item.call.callType == "INSTANT_AUDIO"
+            val speakerDefault = isVideo || isInstantVoice
+            val callId = item.call.id
+            val participants = item.call.participantUids.ifEmpty {
+                listOf(item.call.callerUid, item.call.calleeUid).sorted()
+            }
+
+            val offerSdp = item.call.offerSdp?.takeIf { it.contains("v=0") && it.contains("m=") }
+                ?: withTimeoutOrNull(5000L) {
+                    repository.observeCallSession(callId, uid)
+                        .firstOrNull { session ->
+                            val sdp = session?.offerSdp
+                            !sdp.isNullOrBlank() && sdp.contains("m=")
+                        }?.offerSdp
+                }
+
+            if (offerSdp.isNullOrBlank()) {
+                emitSnackbar("Call offer expired or unavailable.")
+                repository.finishCallSession(callId, "MISSED", 0L)
+                _incomingCall.value = null
+                return@launch
+            }
+
+            val answerResult = webRtcManager.acceptIncomingOffer(
+                offerSdp = offerSdp,
+                isVideo = isVideo,
+                speakerDefault = speakerDefault
+            ) { candidate ->
+                scope.launch {
+                    repository.addIceCandidate(
+                        callId = callId,
+                        participantUids = participants,
+                        sdpMid = candidate.sdpMid ?: "0",
+                        sdpMLineIndex = candidate.sdpMLineIndex,
+                        candidate = candidate.sdp
+                    )
+                }
+            }
+
+            val answerSdp = answerResult.getOrElse { err ->
+                cleanupActiveCallResources()
+                emitSnackbar(friendlyError(err, "Could not connect call audio/video"))
+                return@launch
+            }
+
+            repository.acceptCallSession(callId, answerSdp)
+                .onSuccess {
+                    _incomingCall.value = null
+                    _activeCall.value = ActiveCallUiState(
+                        call = item.call.copy(status = "ACTIVE", answerSdp = answerSdp),
+                        peerProfile = item.peerProfile,
+                        isOutgoing = false,
+                        isSpeakerOn = speakerDefault,
+                        isCameraEnabled = isVideo
+                    )
+                    startWebRtcSignalingObservers(uid, callId, isCaller = false)
+                    startCallTimer()
+                    CallForegroundService.start(
+                        context = appContext,
+                        callId = callId,
+                        peerName = item.peerProfile?.displayName ?: "Contact",
+                        isVideo = isVideo,
+                        isInstantVoice = isInstantVoice
+                    )
+                }
+                .onFailure { err ->
+                    cleanupActiveCallResources()
+                    emitSnackbar(friendlyError(err, "Could not accept call"))
+                }
+        }
+    }
+
+    suspend fun acceptCallById(callId: String) {
+        val uid = activeUserUid ?: auth.currentUser?.uid ?: return
+        val existingIncoming = _incomingCall.value?.takeIf { it.call.id == callId }
+        if (existingIncoming != null) {
+            acceptIncomingCall(existingIncoming)
+            return
+        }
+        val session = _rawCalls.value.firstOrNull { it.id == callId }
+            ?: withTimeoutOrNull(3000L) {
+                repository.observeCallSession(callId, uid).firstOrNull { it != null }
+            } ?: return
+        if (session.status != "RINGING" || session.calleeUid != uid) return
+        val peer = resolvePeerProfile(session.callerUid)
+        acceptIncomingCall(
+            CallHistoryItem(
+                call = session,
+                peerProfile = peer,
+                isOutgoing = false,
+                timestampMillis = session.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun declineCallById(callId: String) {
+        callTonePlayer.stopAll()
+        notificationHelper.cancelCallNotification(callId)
+        repository.finishCallSession(callId, "DECLINED", 0L)
+        if (_incomingCall.value?.call?.id == callId) {
+            _incomingCall.value = null
+        }
+    }
+
+    suspend fun endActiveCallById(callId: String) {
+        val current = _activeCall.value
+        if (current != null && current.call.id == callId) {
+            endActiveCall()
+        } else {
+            callTonePlayer.stopAll()
+            notificationHelper.cancelCallNotification(callId)
+            CallForegroundService.stop(appContext)
+            repository.finishCallSession(callId, "ENDED", 0L)
+        }
+    }
+
+    fun declineIncomingCall(item: CallHistoryItem) {
+        scope.launch {
+            declineCallById(item.call.id)
+        }
+    }
+
+    fun endActiveCall() {
+        val current = _activeCall.value ?: return
+        cleanupActiveCallResources()
+        _activeCall.value = null
+        scope.launch {
+            val terminal = if (current.call.status == "RINGING" && current.isOutgoing) "MISSED" else "ENDED"
+            repository.finishCallSession(current.call.id, terminal, current.elapsedSeconds)
+        }
+    }
+
+    fun toggleCallMute() {
+        val nextMuted = !(_activeCall.value?.isMuted ?: false)
+        webRtcManager.setMicrophoneMuted(nextMuted)
+        _activeCall.update { it?.copy(isMuted = nextMuted) }
+    }
+
+    fun toggleCallSpeaker() {
+        val nextSpeaker = !(_activeCall.value?.isSpeakerOn ?: false)
+        webRtcManager.setSpeakerphoneEnabled(nextSpeaker)
+        _activeCall.update { it?.copy(isSpeakerOn = nextSpeaker) }
+    }
+
+    fun toggleCallCamera() {
+        val nextEnabled = !(_activeCall.value?.isCameraEnabled ?: true)
+        webRtcManager.setCameraEnabled(nextEnabled)
+        _activeCall.update { it?.copy(isCameraEnabled = nextEnabled) }
+    }
+
+    fun switchCallCamera() {
+        webRtcManager.switchCamera { isFront ->
+            _activeCall.update { it?.copy(isFrontCamera = isFront) }
+        }
+    }
+
+    fun toggleCallPip() {
+        _activeCall.update { it?.copy(isPipMinimized = !it.isPipMinimized) }
+    }
+
+    private fun startWebRtcSignalingObservers(uid: String, callId: String, isCaller: Boolean) {
+        callSignalingJob?.cancel()
+        iceObserverJob?.cancel()
+        processedRemoteIceIds.clear()
+        remoteAnswerApplied = !isCaller
+
+        callSignalingJob = scope.launch {
+            repository.observeCallSession(callId, uid)
+                .catch { error ->
+                    unwrapFirestoreFlowError<CallSession?>(error, "Call signaling stream interrupted")
+                }
+                .collect { remote ->
+                    if (remote == null) return@collect
+                    if (isCaller && !remoteAnswerApplied && !remote.answerSdp.isNullOrBlank()) {
+                        remoteAnswerApplied = true
+                        callTonePlayer.stopAll()
+                        webRtcManager.applyRemoteAnswer(remote.answerSdp)
+                    }
+                    if (remote.status in listOf("ENDED", "DECLINED", "MISSED")) {
+                        cleanupActiveCallResources()
+                        _activeCall.value = null
+                        if (remote.status == "DECLINED") {
+                            emitSnackbar("Call declined")
+                        }
+                    } else {
+                        _activeCall.update { current ->
+                            if (current?.call?.id == remote.id) current.copy(call = remote) else current
+                        }
+                        if (remote.status == "ACTIVE") {
+                            callTonePlayer.stopAll()
+                            notificationHelper.cancelCallNotification(remote.id)
+                            if (callTimerJob == null) startCallTimer()
+                        }
+                    }
+                }
+        }
+
+        iceObserverJob = scope.launch {
+            repository.observeIceCandidates(callId, uid)
+                .catch { error ->
+                    unwrapFirestoreFlowError<List<com.example.data.IceCandidateDoc>>(error, "ICE stream interrupted")
+                }
+                .collect { candidates ->
+                    candidates.forEach { cand ->
+                        if (cand.senderUid != uid && processedRemoteIceIds.add(cand.id)) {
+                            webRtcManager.addRemoteIceCandidate(
+                                sdpMid = cand.sdpMid,
+                                sdpMLineIndex = cand.sdpMLineIndex,
+                                candidate = cand.candidate
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun startCallTimer() {
+        if (callTimerJob?.isActive == true) return
+        callTimerJob = scope.launch {
+            while (true) {
+                delay(1000L)
+                _activeCall.update { it?.copy(elapsedSeconds = it.elapsedSeconds + 1L) }
+            }
+        }
+    }
+
+    private fun stopCallTimer() {
+        callTimerJob?.cancel()
+        callTimerJob = null
+    }
+
+    private fun cleanupActiveCallResources() {
+        val currentCallId = _activeCall.value?.call?.id
+        callTonePlayer.stopAll()
+        stopCallTimer()
+        callSignalingJob?.cancel()
+        callSignalingJob = null
+        iceObserverJob?.cancel()
+        iceObserverJob = null
+        processedRemoteIceIds.clear()
+        remoteAnswerApplied = false
+        webRtcManager.endSession()
+        CallForegroundService.stop(appContext)
+        if (currentCallId != null) {
+            notificationHelper.cancelCallNotification(currentCallId)
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Profile Helpers & Sign-Out Cleanup
+    // -------------------------------------------------------------------------
+
+    fun cacheProfile(profile: PublicProfile) {
+        _profileCache.update { it + (profile.userId to profile) }
+    }
+
+    fun fetchPeerProfileIfNeeded(peerUid: String) {
+        val uid = activeUserUid ?: return
+        if (peerUid.isBlank() || peerUid == uid) return
+        observedPeerProfileJobs.computeIfAbsent(peerUid) {
+            scope.launch(Dispatchers.IO) {
+                repository.observePublicProfile(peerUid)
+                    .catch { }
+                    .collect { profile ->
+                        if (profile != null) {
+                            _profileCache.update { it + (peerUid to profile) }
+                        }
+                    }
+            }
+        }
+    }
+
+    private suspend fun resolvePeerProfile(peerUid: String): PublicProfile? {
+        return _profileCache.value[peerUid]
+            ?: repository.getPublicProfile(peerUid).getOrNull()?.also { p ->
+                _profileCache.update { it + (p.userId to p) }
+            }
+    }
+
+    private suspend fun resolvePeerDisplayName(peerUid: String): String {
+        val cached = _profileCache.value[peerUid]?.displayName
+        if (!cached.isNullOrBlank()) return cached
+        return resolvePeerProfile(peerUid)?.displayName ?: "SecureChat Contact"
+    }
+
+    fun setLocalIdentity(identity: LocalIdentityState) {
+        _localIdentity.value = identity
+    }
+
+    suspend fun prepareForSignOut() {
+        val uid = activeUserUid
+        presenceHeartbeatJob?.cancel()
+        presenceHeartbeatJob = null
+        observedPeerProfileJobs.values.forEach { it.cancel() }
+        observedPeerProfileJobs.clear()
+        cleanupActiveCallResources()
+        _activeCall.value = null
+        _incomingCall.value = null
+        repository.clearSessionCaches(uid)
+        repository.updatePresence(false)
+        SecureBackgroundService.stop(appContext)
+    }
+
+    // -------------------------------------------------------------------------
+    // Local Persistence for Dedup & Background Sync Watermarks
+    // -------------------------------------------------------------------------
+
+    private fun getLastSyncedMessageTs(uid: String, conversationId: String): Long =
+        prefs.getLong("last_ts_${uid}_$conversationId", 0L)
+
+    private fun setLastSyncedMessageTs(uid: String, conversationId: String, ts: Long) {
+        val prev = getLastSyncedMessageTs(uid, conversationId)
+        if (ts > prev) {
+            prefs.edit().putLong("last_ts_${uid}_$conversationId", ts).apply()
+        }
+    }
+
+    private fun loadNotifiedMessageIds(uid: String): MutableSet<String> {
+        val raw = prefs.getString("notified_ids_$uid", "").orEmpty()
+        return if (raw.isBlank()) mutableSetOf()
+        else raw.split(',').filter { it.isNotBlank() }.toMutableSet()
+    }
+
+    private fun saveNotifiedMessageIds(uid: String, ids: Set<String>) {
+        val trimmed = ids.toList().takeLast(MAX_PERSISTED_NOTIFIED_IDS)
+        prefs.edit().putString("notified_ids_$uid", trimmed.joinToString(",")).apply()
+    }
+
+    private suspend inline fun runWithShortWakeLock(tag: String, crossinline block: suspend () -> Unit) {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val wakeLock = runCatching {
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SecureChat:$tag")?.apply {
+                setReferenceCounted(false)
+                acquire(10_000L)
+            }
+        }.getOrNull()
+        try {
+            block()
+        } finally {
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock.release()
+            }
+        }
+    }
+
+    private fun emitSnackbar(message: String) {
+        _snackbarEvents.tryEmit(message)
+    }
+
+    private fun friendlyError(error: Throwable?, fallback: String): String {
+        val msg = error?.message ?: return fallback
+        return when {
+            msg.contains("PERMISSION_DENIED", ignoreCase = true) ->
+                "Unable to access this conversation right now. Please sign out and sign in again if this persists."
+            msg.contains("UNAVAILABLE", ignoreCase = true) || msg.contains("Unable to resolve host", ignoreCase = true) ->
+                "No internet connection. Please check your network and try again."
+            else -> msg
+        }
+    }
+
+    private fun <T> unwrapFirestoreFlowError(error: Throwable, fallback: String): UiState<T> {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val rootError = firestoreError ?: error
+        Log.w(TAG, fallback, rootError)
+        return UiState.Error(friendlyError(rootError, fallback))
+    }
+
+    companion object {
+        private const val TAG = "SessionCoordinator"
+        private const val PREFS_NAME = "securechat_bg_state"
+        private const val MAX_PERSISTED_NOTIFIED_IDS = 250
+        private const val PRESENCE_HEARTBEAT_MS = 30_000L
+        private const val PRESENCE_UI_TICK_MS = 15_000L
+    }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "SecureChat",
+  "description": "End-to-end encrypted real-time messaging, voice and video calling, and secure media sharing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

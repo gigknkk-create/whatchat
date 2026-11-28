@@ -1,0 +1,326 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account record containing PII and privacy/notification settings; strictly owner-accessible.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the user." },
+        "username": { "type": "string", "description": "Unique lowercase handle without @." },
+        "email": { "type": "string", "description": "Private user email address from Google Sign-In." },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "typingIndicatorsEnabled": { "type": "boolean" },
+        "lastSeenVisible": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "messagePreviewEnabled": { "type": "boolean" },
+        "callNotificationsEnabled": { "type": "boolean" },
+        "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "username", "readReceiptsEnabled", "typingIndicatorsEnabled", "lastSeenVisible", "notificationsEnabled", "messagePreviewEnabled", "callNotificationsEnabled", "themeMode", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Non-PII public profile searchable by UID after username lookup.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "statusMessage": { "type": "string" },
+        "avatarBase64": { "type": "string" },
+        "online": { "type": "boolean" },
+        "lastSeenVisible": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "displayName", "statusMessage", "online", "lastSeenVisible", "createdAt", "updatedAt"]
+    },
+    "UsernameClaim": {
+      "title": "UsernameClaim",
+      "description": "Maps unique lowercase username document ID to userId.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "username": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "username", "createdAt"]
+    },
+    "PublicKeyBundle": {
+      "title": "PublicKeyBundle",
+      "description": "User's public cryptographic identity key and signed prekey for X3DH/Double Ratchet E2EE.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceId": { "type": "string" },
+        "identityPublicKey": { "type": "string" },
+        "signedPreKeyPublic": { "type": "string" },
+        "signedPreKeySignature": { "type": "string" },
+        "signedPreKeyId": { "type": "integer" },
+        "keyFingerprint": { "type": "string" },
+        "algorithm": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceId", "identityPublicKey", "signedPreKeyPublic", "signedPreKeySignature", "signedPreKeyId", "keyFingerprint", "algorithm", "createdAt", "updatedAt"]
+    },
+    "OneTimePreKey": {
+      "title": "OneTimePreKey",
+      "description": "Single-use public prekey for X3DH forward-secret session establishment.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "prekeyId": { "type": "string" },
+        "publicKey": { "type": "string" },
+        "consumed": { "type": "boolean" },
+        "consumedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "prekeyId", "publicKey", "consumed", "createdAt"]
+    },
+    "UserDevice": {
+      "title": "UserDevice",
+      "description": "Registered client device metadata for a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "deviceName": { "type": "string" },
+        "platform": { "type": "string" },
+        "keyFingerprint": { "type": "string" },
+        "active": { "type": "boolean" },
+        "lastActiveAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "deviceName", "platform", "keyFingerprint", "active", "lastActiveAt", "createdAt"]
+    },
+    "UserContact": {
+      "title": "UserContact",
+      "description": "Private contact entry added by a user.",
+      "type": "object",
+      "properties": {
+        "contactUid": { "type": "string" },
+        "username": { "type": "string" },
+        "displayName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["contactUid", "username", "displayName", "createdAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "User blocked by the owner.",
+      "type": "object",
+      "properties": {
+        "blockedUid": { "type": "string" },
+        "username": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockedUid", "username", "createdAt"]
+    },
+    "ChatPreference": {
+      "title": "ChatPreference",
+      "description": "Per-user conversation controls (pin, archive, mute, unread count, clear timestamp).",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "pinned": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "muted": { "type": "boolean" },
+        "hidden": { "type": "boolean" },
+        "unreadCount": { "type": "integer" },
+        "clearedAtMillis": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "pinned", "archived", "muted", "hidden", "unreadCount", "clearedAtMillis", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "One-to-one encrypted conversation metadata (never stores plaintext).",
+      "type": "object",
+      "properties": {
+        "participantUids": { "type": "array" },
+        "createdBy": { "type": "string" },
+        "lastMessageSenderUid": { "type": "string" },
+        "lastMessageKind": { "type": "string", "enum": ["NONE", "TEXT", "IMAGE", "FILE", "DELETED", "CALL"] },
+        "lastMessageAt": { "type": "string", "format": "date-time" },
+        "typingUid": { "type": "string" },
+        "typingUpdatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["participantUids", "createdBy", "lastMessageKind", "createdAt", "updatedAt"]
+    },
+    "EncryptedMessage": {
+      "title": "EncryptedMessage",
+      "description": "Zero-knowledge end-to-end encrypted message envelope.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "ciphertext": { "type": "string" },
+        "iv": { "type": "string" },
+        "senderRatchetPubKey": { "type": "string" },
+        "senderIdentityPubKey": { "type": "string" },
+        "senderEphemeralPubKey": { "type": "string" },
+        "usedOneTimePreKeyId": { "type": "string" },
+        "messageNumber": { "type": "integer" },
+        "chainIndex": { "type": "integer" },
+        "protocolVersion": { "type": "integer" },
+        "messageKind": { "type": "string", "enum": ["TEXT", "IMAGE", "FILE", "DELETED"] },
+        "status": { "type": "string", "enum": ["SENT", "DELIVERED", "READ"] },
+        "edited": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "reaction": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "senderUid", "recipientUid", "participantUids", "ciphertext", "iv", "senderRatchetPubKey", "senderIdentityPubKey", "messageNumber", "chainIndex", "protocolVersion", "messageKind", "status", "edited", "deleted", "createdAt", "updatedAt"]
+    },
+    "EncryptedAttachment": {
+      "title": "EncryptedAttachment",
+      "description": "AES-256-GCM encrypted image or document blob (keys transmitted only inside EncryptedMessage).",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "uploaderUid": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "encryptedPayloadBase64": { "type": "string" },
+        "iv": { "type": "string" },
+        "ciphertextSha256": { "type": "string" },
+        "sizeBytes": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "uploaderUid", "participantUids", "encryptedPayloadBase64", "iv", "ciphertextSha256", "sizeBytes", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time audio/video call signaling and persistent call history entry.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "callerUid": { "type": "string" },
+        "calleeUid": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "callType": { "type": "string", "enum": ["AUDIO", "VIDEO", "INSTANT_AUDIO"] },
+        "status": { "type": "string", "enum": ["RINGING", "ACTIVE", "ENDED", "DECLINED", "MISSED"] },
+        "offerSdp": { "type": "string" },
+        "answerSdp": { "type": "string" },
+        "callerKeyFingerprint": { "type": "string" },
+        "durationSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "callerUid", "calleeUid", "participantUids", "callType", "status", "callerKeyFingerprint", "durationSeconds", "createdAt", "updatedAt"]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC Trickle ICE candidate exchanged during active call signaling.",
+      "type": "object",
+      "properties": {
+        "callId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "sdpMid": { "type": "string" },
+        "sdpMLineIndex": { "type": "integer" },
+        "candidate": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["callId", "senderUid", "participantUids", "sdpMid", "sdpMLineIndex", "candidate", "createdAt"]
+    },
+    "UserReport": {
+      "title": "UserReport",
+      "description": "Abuse/safety report submitted by a signed-in user.",
+      "type": "object",
+      "properties": {
+        "reporterUid": { "type": "string" },
+        "reportedUid": { "type": "string" },
+        "reason": { "type": "string" },
+        "conversationId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["reporterUid", "reportedUid", "reason", "createdAt"]
+    },
+    "TrustedCaller": {
+      "title": "TrustedCaller",
+      "description": "Per-contact instant voice permission granted by owner to a trusted caller.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "allowedCallerUid": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "allowedCallerUid", "enabled", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private account settings and PII isolated strictly to the owner."
+    },
+    "/users/{userId}/devices/{deviceId}": {
+      "schema": { "$ref": "#/entities/UserDevice" },
+      "description": "Registered devices for the authenticated user."
+    },
+    "/users/{userId}/contacts/{contactUid}": {
+      "schema": { "$ref": "#/entities/UserContact" },
+      "description": "User's private saved contacts."
+    },
+    "/users/{userId}/blocked/{blockedUid}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "User's blocked accounts list."
+    },
+    "/users/{userId}/chat_prefs/{conversationId}": {
+      "schema": { "$ref": "#/entities/ChatPreference" },
+      "description": "Per-user pin, archive, mute, clear, and unread metadata."
+    },
+    "/users/{userId}/trusted_callers/{callerUid}": {
+      "schema": { "$ref": "#/entities/TrustedCaller" },
+      "description": "Contacts allowed by the owner to connect via Instant Voice."
+    },
+    "/public_profiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public non-PII profile readable by UID for chat participants."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameClaim" },
+      "description": "Unique username lookup registry."
+    },
+    "/public_keys/{userId}": {
+      "schema": { "$ref": "#/entities/PublicKeyBundle" },
+      "description": "Public cryptographic identity key and signed prekey bundle."
+    },
+    "/public_keys/{userId}/one_time_prekeys/{prekeyId}": {
+      "schema": { "$ref": "#/entities/OneTimePreKey" },
+      "description": "One-time prekeys for X3DH session establishment."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "One-to-one encrypted conversation rooms."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/EncryptedMessage" },
+      "description": "End-to-end encrypted message envelopes."
+    },
+    "/conversations/{conversationId}/attachments/{attachmentId}": {
+      "schema": { "$ref": "#/entities/EncryptedAttachment" },
+      "description": "End-to-end encrypted media and file payloads."
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "Audio/video call signaling and call history."
+    },
+    "/calls/{callId}/ice_candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "WebRTC Trickle ICE candidates for peer-to-peer call connectivity."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/UserReport" },
+      "description": "User safety reports."
+    }
+  }
+}
