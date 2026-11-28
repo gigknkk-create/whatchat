@@ -218,6 +218,14 @@
           }
         },
         {
+          "client_id": "919210977488-lmuls1gnfi6tkbd6e4sdi43l7g1t2v9h.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.securechat.qvkmwz",
+            "certificate_hash": "ef084aed5c87afff39994dce64dcb9d283cd5ce2"
+          }
+        },
+        {
           "client_id": "919210977488-lt50ge71gof4curcpqljk4fjcffr7mag.apps.googleusercontent.com",
           "client_type": 3
         }
