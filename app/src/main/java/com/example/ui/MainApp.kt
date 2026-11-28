@@ -81,6 +81,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -382,12 +383,10 @@ private fun AuthenticatedSecureChatHost(
 
     LaunchedEffect(snackbarMessage) {
         snackbarMessage?.let { msg ->
-            val job = launch {
+            withTimeoutOrNull(1500L) {
                 snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
             }
-            delay(1500L)
             snackbarHostState.currentSnackbarData?.dismiss()
-            job.cancel()
             viewModel.clearSnackbar()
         }
     }
