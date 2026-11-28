@@ -136,6 +136,7 @@ class SecureChatViewModel(
     private val _pendingMessages = MutableStateFlow<Map<String, List<DecryptedMessage>>>(emptyMap())
 
     private var messagesJob: Job? = null
+    private var disappearingSweepJob: Job? = null
     private var typingIdleJob: Job? = null
     private var lastTypingConvId: String? = null
     private var lastTypingSentState: Boolean = false
@@ -329,6 +330,8 @@ class SecureChatViewModel(
         coordinator.setVisibleConversationId(null)
         messagesJob?.cancel()
         messagesJob = null
+        disappearingSweepJob?.cancel()
+        disappearingSweepJob = null
         typingIdleJob?.cancel()
         typingIdleJob = null
         if (prevId != null && lastTypingConvId == prevId && lastTypingSentState) {
@@ -412,7 +415,7 @@ class SecureChatViewModel(
                             unreadToBatch.add(enc.id)
                         }
 
-                        val sig = "${enc.ciphertext.hashCode()}|${enc.deleted}|${enc.edited}|${enc.status}|${enc.reaction}|${enc.createdAt?.seconds}"
+                        val sig = "${enc.ciphertext.hashCode()}|${enc.deleted}|${enc.edited}|${enc.status}|${enc.reaction}|${enc.readAt?.seconds}|${enc.createdAt?.seconds}"
                         val cached = incrementalCache[enc.id]
                         if (cached != null && cached.first == sig) {
                             return@mapNotNull cached.second
@@ -426,6 +429,8 @@ class SecureChatViewModel(
                             ok = false
                             MessagePayload(text = "Unable to decrypt message (session key mismatch)")
                         }
+
+                        val readAtMs = enc.readAt?.toDate()?.time ?: if (enc.status == "READ") (enc.updatedAt?.toDate()?.time ?: ts) else null
 
                         DecryptedMessage(
                             id = enc.id,
@@ -445,6 +450,7 @@ class SecureChatViewModel(
                             messageNumber = enc.messageNumber,
                             chainIndex = enc.chainIndex,
                             decryptedSuccessfully = ok,
+                            readAtMillis = readAtMs,
                             timestampMillis = ts
                         ).also { item ->
                             incrementalCache[enc.id] = sig to item
@@ -524,6 +530,29 @@ class SecureChatViewModel(
                 }
             }.collect { state ->
                 _activeMessages.value = state
+            }
+        }
+
+        disappearingSweepJob?.cancel()
+        disappearingSweepJob = viewModelScope.launch(Dispatchers.IO) {
+            while (isActive) {
+                delay(10_000L)
+                val activeConvId = _selectedConversationId.value ?: break
+                val state = _activeMessages.value
+                if (state is UiState.Success) {
+                    val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == activeConvId }
+                    val seconds = maxOf(convItem?.conversation?.disappearingSeconds ?: 0L, convItem?.preference?.disappearingSeconds ?: 0L)
+                    if (seconds > 0L) {
+                        val now = System.currentTimeMillis()
+                        val ttlMs = seconds * 1000L
+                        val expired = state.data.filter { msg ->
+                            !msg.deleted && msg.status == "READ" && msg.readAtMillis != null && (now - msg.readAtMillis) >= ttlMs
+                        }
+                        expired.forEach { exp ->
+                            repository.deleteEncryptedMessage(activeConvId, exp.id)
+                        }
+                    }
+                }
             }
         }
     }
@@ -722,6 +751,24 @@ class SecureChatViewModel(
         viewModelScope.launch {
             repository.deleteEncryptedMessage(conversationId, messageId)
                 .onFailure { showSnackbar(it.message ?: "Failed to delete message") }
+        }
+    }
+
+    fun setDisappearingMessages(conversationId: String, durationSeconds: Long) {
+        viewModelScope.launch {
+            repository.setDisappearingMessages(conversationId, durationSeconds)
+                .onSuccess {
+                    val label = when (durationSeconds) {
+                        0L -> "Disappearing messages off"
+                        120L -> "Messages disappear 2 min after seen"
+                        86400L -> "Messages disappear after 24 hours"
+                        else -> "Messages disappear after 7 days"
+                    }
+                    showSnackbar(label)
+                }
+                .onFailure {
+                    showSnackbar(it.message ?: "Failed to update disappearing messages")
+                }
         }
     }
 

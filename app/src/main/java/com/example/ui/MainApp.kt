@@ -731,6 +731,9 @@ private fun AuthenticatedSecureChatHost(
                                                 },
                                                 onReportUser = { reason ->
                                                     viewModel.reportUser(peerUid, reason, selectedConversation.conversation.id)
+                                                },
+                                                onSetDisappearingMessages = { seconds ->
+                                                    viewModel.setDisappearingMessages(selectedConversation.conversation.id, seconds)
                                                 }
                                             )
                                         } else {
@@ -859,6 +862,9 @@ private fun AuthenticatedSecureChatHost(
                                             },
                                             onReportUser = { reason ->
                                                 viewModel.reportUser(peerUid, reason, targetConv.conversation.id)
+                                            },
+                                            onSetDisappearingMessages = { seconds ->
+                                                viewModel.setDisappearingMessages(targetConv.conversation.id, seconds)
                                             },
                                             modifier = Modifier.padding(innerPadding)
                                         )

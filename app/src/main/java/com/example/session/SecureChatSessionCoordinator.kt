@@ -142,6 +142,8 @@ class SecureChatSessionCoordinator(
     private var remoteAnswerApplied = false
 
     private val notifiedCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val activeIncomingRingingCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val locallyDismissedCallIds = ConcurrentHashMap.newKeySet<String>()
     private val autoAcceptedCallIds = ConcurrentHashMap.newKeySet<String>()
     private val cleanedStaleCallIds = ConcurrentHashMap.newKeySet<String>()
 
@@ -363,6 +365,9 @@ class SecureChatSessionCoordinator(
         _activeCall.value = null
         _incomingCall.value = null
         notifiedCallIds.clear()
+        uid?.let { notifiedCallIds.addAll(loadNotifiedCallIds(it)) }
+        activeIncomingRingingCallIds.clear()
+        locallyDismissedCallIds.clear()
         autoAcceptedCallIds.clear()
         cleanedStaleCallIds.clear()
 
@@ -818,6 +823,7 @@ class SecureChatSessionCoordinator(
                     }
                 }
             } else if (!autoAcceptedCallIds.contains(ringingIncoming.id)) {
+                activeIncomingRingingCallIds.add(ringingIncoming.id)
                 _incomingCall.value = CallHistoryItem(
                     call = ringingIncoming,
                     peerProfile = peer,
@@ -828,7 +834,7 @@ class SecureChatSessionCoordinator(
                 if (notifiedCallIds.add(ringingIncoming.id) && (settings?.callNotificationsEnabled != false)) {
                     notificationHelper.showIncomingCallNotification(
                         callId = ringingIncoming.id,
-                        callerName = peer?.displayName ?: "SecureChat Contact",
+                        callerName = peer?.displayName ?: "WhatChat Contact",
                         isVideo = ringingIncoming.callType == "VIDEO"
                     )
                 }
@@ -873,14 +879,23 @@ class SecureChatSessionCoordinator(
             }
         }
 
-        // 3. Missed call notifications
+        // 3. Missed call notifications (only for real fresh calls that rang on this device and were not answered)
+        val persistedNotifiedCalls = loadNotifiedCallIds(uid)
         calls.filter {
-            it.calleeUid == uid && it.status == "MISSED" &&
+            val ageMs = nowMs - (it.createdAt?.toDate()?.time ?: nowMs)
+            it.calleeUid == uid &&
+                it.status == "MISSED" &&
+                ageMs in 0L..60_000L &&
+                activeIncomingRingingCallIds.remove(it.id) &&
+                !locallyDismissedCallIds.contains(it.id) &&
+                !persistedNotifiedCalls.contains("missed_${it.id}") &&
                 notifiedCallIds.add("missed_${it.id}")
         }.forEach { missed ->
+            persistedNotifiedCalls.add("missed_${missed.id}")
+            saveNotifiedCallIds(uid, persistedNotifiedCalls)
             notificationHelper.cancelCallNotification(missed.id)
             val peerName = resolvePeerDisplayName(missed.callerUid)
-            if (settings?.callNotificationsEnabled != false) {
+            if (settings?.callNotificationsEnabled != false && !_isAppInForeground.value) {
                 notificationHelper.showMissedCallNotification(
                     callId = missed.id,
                     callerName = peerName,
@@ -1283,6 +1298,8 @@ class SecureChatSessionCoordinator(
     suspend fun declineCallById(callId: String) {
         callTonePlayer.stopAll()
         notificationHelper.cancelCallNotification(callId)
+        locallyDismissedCallIds.add(callId)
+        activeIncomingRingingCallIds.remove(callId)
         repository.finishCallSession(callId, "DECLINED", 0L)
         if (_incomingCall.value?.call?.id == callId) {
             _incomingCall.value = null
@@ -1296,6 +1313,8 @@ class SecureChatSessionCoordinator(
         } else {
             callTonePlayer.stopAll()
             notificationHelper.cancelCallNotification(callId)
+            locallyDismissedCallIds.add(callId)
+            activeIncomingRingingCallIds.remove(callId)
             CallForegroundService.stop(appContext)
             repository.finishCallSession(callId, "ENDED", 0L)
         }
@@ -1318,6 +1337,8 @@ class SecureChatSessionCoordinator(
         cleanupActiveCallResources()
         _activeCall.value = null
         if (!current.call.id.startsWith("pending_")) {
+            locallyDismissedCallIds.add(current.call.id)
+            activeIncomingRingingCallIds.remove(current.call.id)
             scope.launch {
                 val terminal = if (current.call.status == "RINGING" && current.isOutgoing) "MISSED" else "ENDED"
                 repository.finishCallSession(current.call.id, terminal, current.elapsedSeconds)
@@ -1536,6 +1557,17 @@ class SecureChatSessionCoordinator(
     private fun saveNotifiedMessageIds(uid: String, ids: Set<String>) {
         val trimmed = ids.toList().takeLast(MAX_PERSISTED_NOTIFIED_IDS)
         prefs.edit().putString("notified_ids_$uid", trimmed.joinToString(",")).apply()
+    }
+
+    private fun loadNotifiedCallIds(uid: String): MutableSet<String> {
+        val raw = prefs.getString("notified_calls_$uid", "").orEmpty()
+        return if (raw.isBlank()) mutableSetOf()
+        else raw.split(',').filter { it.isNotBlank() }.toMutableSet()
+    }
+
+    private fun saveNotifiedCallIds(uid: String, ids: Set<String>) {
+        val trimmed = ids.toList().takeLast(200)
+        prefs.edit().putString("notified_calls_$uid", trimmed.joinToString(",")).apply()
     }
 
     private suspend inline fun runWithShortWakeLock(tag: String, crossinline block: suspend () -> Unit) {

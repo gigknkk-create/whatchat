@@ -337,7 +337,8 @@ fun ChatListScreen(
                                         avatarBase64 = item.peerProfile?.avatarBase64,
                                         size = 54.dp,
                                         online = item.peerProfile.isEffectivelyOnline(presenceNowMillis),
-                                        isSelfNotes = item.isSelfNotes
+                                        isSelfNotes = item.isSelfNotes,
+                                        showDisappearingBadge = maxOf(item.conversation.disappearingSeconds, item.preference.disappearingSeconds) > 0L
                                     )
                                 Spacer(Modifier.width(14.dp))
                                 Column(modifier = Modifier.weight(1f)) {

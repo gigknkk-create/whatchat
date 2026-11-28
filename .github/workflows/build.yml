@@ -57,9 +57,9 @@ jobs:
       - name: Copy & Rename APK
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v1.0.9.apk
-          sha256sum build-output/whatchat-v1.0.9.apk > build-output/whatchat-v1.0.9.apk.sha256
-          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.9.apk)"
+          cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v1.0.10.apk
+          sha256sum build-output/whatchat-v1.0.10.apk > build-output/whatchat-v1.0.10.apk.sha256
+          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.10.apk)"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -71,25 +71,26 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.9
-          name: "WhatChat v1.0.9 — Contact Profile, Swipe-to-Reply & Pure Dark Mode"
+          tag_name: v1.0.10
+          name: "WhatChat v1.0.10 — Chat App Icon, Smart Notifications & Disappearing Messages"
           body: |
-            ### WhatChat v1.0.9 — Contact Profile, Swipe-to-Reply & Pure Dark Mode
+            ### WhatChat v1.0.10 — Chat App Icon, Smart Notifications & Disappearing Messages
 
-            #### Improved in v1.0.9:
-            - **Contact Profile Details:** Tapping contact header/avatar now opens a clean WhatsApp profile sheet with DP, Name, @username, About/Bio status, and Call shortcuts instead of cryptographic keys or safety numbers.
-            - **Swipe-to-Reply:** Smooth horizontal swipe gesture on message bubbles with haptic feedback to quickly reply.
-            - **Keyboard Typing & Message Box:** Rock-solid `BasicTextField` with sentence auto-capitalization, auto-correct, emerald cursor, and WhatsApp dark pill composer.
-            - **Pure OLED Dark Mode:** Light mode removed; permanently optimized for deep AMOLED black & emerald green.
-            - **Clean UI & Fast Dismissal:** Removed cluttered encryption icons and disclaimers; message deletion notification dismisses instantly.
+            #### What's New in v1.0.10:
+            - **Authentic Chatting App Icon:** Redesigned app launcher icon with a lush emerald chat speech bubble, curved talk tail, and telephone handset across all Android adaptive vector layers and full mipmap densities.
+            - **Spam-Free Notification Engine:** Completely eliminated fake/phantom missed call notifications. Background service is now completely silent (MIN importance), and missed call alerts only trigger for genuine, fresh ringing calls that were not answered or dismissed.
+            - **Disappearing Messages (3-Dots Menu):** Configure auto-delete timers (2 minutes after seen, 24 hours, 7 days, or Off) via the 3-dots overflow menu.
+            - **Scroll-Up Auto-Delete & 2-Min Timer:** Seen messages disappear permanently when scrolled off the top of the screen or after 2 minutes.
+            - **Avatar Timer Badge & In-Chat Notice:** Contact avatar shows a subtle timer badge and an in-chat pill banner informs both users when disappearing messages are enabled.
+            - **Login Screen Chat Branding:** Updated login screen logo to a modern chat bubble icon instead of a padlock.
 
             **SHA256 Checksum:**
             ```
-            $(cat build-output/whatchat-v1.0.9.apk.sha256)
+            $(cat build-output/whatchat-v1.0.10.apk.sha256)
             ```
           files: |
-            build-output/whatchat-v1.0.9.apk
-            build-output/whatchat-v1.0.9.apk.sha256
+            build-output/whatchat-v1.0.10.apk
+            build-output/whatchat-v1.0.10.apk.sha256
           draft: false
           prerelease: false
         env:

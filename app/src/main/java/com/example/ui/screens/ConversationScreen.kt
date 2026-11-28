@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
@@ -94,6 +95,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -116,6 +118,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -190,6 +194,7 @@ fun ConversationScreen(
     onClearHistory: () -> Unit,
     onToggleBlock: () -> Unit,
     onReportUser: (String) -> Unit,
+    onSetDisappearingMessages: (Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (showBackButton) {
@@ -197,6 +202,10 @@ fun ConversationScreen(
     }
 
     val conversationId = conversationItem.conversation.id
+    val disappearingSeconds = maxOf(
+        conversationItem.conversation.disappearingSeconds,
+        conversationItem.preference.disappearingSeconds
+    )
     var replyTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editSeedVersion by remember(conversationId) { mutableIntStateOf(0) }
@@ -206,6 +215,7 @@ fun ConversationScreen(
     var inChatQuery by remember(conversationId) { mutableStateOf("") }
     var showReportDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
+    var showDisappearingDialog by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -270,13 +280,16 @@ fun ConversationScreen(
             onViewContact = { showProfileDialog = true },
             onClearHistory = onClearHistory,
             onToggleBlock = onToggleBlock,
-            onShowReportDialog = { showReportDialog = true }
+            onShowReportDialog = { showReportDialog = true },
+            disappearingSeconds = disappearingSeconds,
+            onOpenDisappearingDialog = { showDisappearingDialog = true }
         )
 
         MessageListPane(
             conversationId = conversationId,
             currentUserId = currentUserId,
             messagesState = messagesState,
+            disappearingSeconds = disappearingSeconds,
             isPeerTyping = conversationItem.isPeerTyping,
             showInChatSearch = showInChatSearch,
             inChatQuery = inChatQuery,
@@ -284,6 +297,8 @@ fun ConversationScreen(
             downloadingAttachmentIds = downloadingAttachmentIds,
             onLongPressMessage = { msg -> selectedMessageForActions = msg },
             onReplyMessage = { msg -> replyTarget = msg },
+            onDeleteMessage = onDeleteMessage,
+            onOpenDisappearingDialog = { showDisappearingDialog = true },
             onLoadAttachment = onLoadAttachment,
             onViewFullImage = onViewFullImage,
             onDownloadAttachment = onDownloadAttachment,
@@ -482,6 +497,17 @@ fun ConversationScreen(
             onDismiss = { showProfileDialog = false }
         )
     }
+
+    if (showDisappearingDialog) {
+        DisappearingMessagesDialog(
+            currentDurationSeconds = disappearingSeconds,
+            onSelectDuration = { secs ->
+                onSetDisappearingMessages(secs)
+                showDisappearingDialog = false
+            },
+            onDismiss = { showDisappearingDialog = false }
+        )
+    }
 }
 
 @Composable
@@ -508,7 +534,9 @@ private fun ChatHeader(
     onViewContact: () -> Unit,
     onClearHistory: () -> Unit,
     onToggleBlock: () -> Unit,
-    onShowReportDialog: () -> Unit
+    onShowReportDialog: () -> Unit,
+    disappearingSeconds: Long = 0L,
+    onOpenDisappearingDialog: () -> Unit = {}
 ) {
     var showOverflowMenu by remember { mutableStateOf(false) }
 
@@ -549,7 +577,8 @@ private fun ChatHeader(
                     avatarBase64 = avatarBase64,
                     size = 40.dp,
                     online = isOnline,
-                    isSelfNotes = isSelfNotes
+                    isSelfNotes = isSelfNotes,
+                    showDisappearingBadge = disappearingSeconds > 0L
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -641,6 +670,37 @@ private fun ChatHeader(
                             modifier = Modifier.testTag("toggle_instant_voice_item")
                         )
                     }
+                    if (!isSelfNotes) {
+                        DropdownMenuItem(
+                            text = { Text("Disappearing messages") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Timer,
+                                    contentDescription = null,
+                                    tint = if (disappearingSeconds > 0L) MaterialTheme.colorScheme.secondary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            trailingIcon = {
+                                if (disappearingSeconds > 0L) {
+                                    Text(
+                                        text = when (disappearingSeconds) {
+                                            120L -> "2 min"
+                                            86400L -> "24h"
+                                            604800L -> "7d"
+                                            else -> "${disappearingSeconds / 60}m"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenDisappearingDialog()
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text("Search") },
                         leadingIcon = { Icon(Icons.Filled.Search, null) },
@@ -715,6 +775,7 @@ private fun MessageListPane(
     conversationId: String,
     currentUserId: String,
     messagesState: UiState<List<DecryptedMessage>>,
+    disappearingSeconds: Long = 0L,
     isPeerTyping: Boolean,
     showInChatSearch: Boolean,
     inChatQuery: String,
@@ -722,25 +783,50 @@ private fun MessageListPane(
     downloadingAttachmentIds: Map<String, Float>,
     onLongPressMessage: (DecryptedMessage) -> Unit,
     onReplyMessage: (DecryptedMessage) -> Unit,
+    onDeleteMessage: (String) -> Unit = {},
+    onOpenDisappearingDialog: () -> Unit = {},
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
     onDownloadAttachment: (AttachmentMeta) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scrollScope = rememberCoroutineScope()
+    val nowMs = remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(disappearingSeconds) {
+        if (disappearingSeconds > 0L) {
+            while (isActive) {
+                delay(1000L)
+                nowMs.longValue = System.currentTimeMillis()
+            }
+        }
+    }
+
     var cachedMessages by remember(conversationId) { mutableStateOf<List<DecryptedMessage>>(emptyList()) }
     if (messagesState is UiState.Success) {
         cachedMessages = messagesState.data
     }
     val messages = if (messagesState is UiState.Success) messagesState.data else cachedMessages
-    val filteredMessages = remember(messages, inChatQuery, showInChatSearch) {
-        if (!showInChatSearch || inChatQuery.isBlank()) messages
+    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds, nowMs.longValue) {
+        val base = if (!showInChatSearch || inChatQuery.isBlank()) messages
         else {
             val q = inChatQuery.trim().lowercase()
             messages.filter {
                 it.text.lowercase().contains(q) ||
                     (it.attachment?.fileName?.lowercase()?.contains(q) == true)
             }
+        }
+        if (disappearingSeconds > 0L) {
+            val ttlMs = disappearingSeconds * 1000L
+            base.filter { msg ->
+                if (!msg.deleted && msg.status == "READ" && msg.readAtMillis != null) {
+                    val elapsed = nowMs.longValue - msg.readAtMillis
+                    elapsed < ttlMs
+                } else {
+                    true
+                }
+            }
+        } else {
+            base
         }
     }
 
@@ -753,6 +839,18 @@ private fun MessageListPane(
     }
     var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
     var stickToBottom by remember(conversationId) { mutableStateOf(true) }
+
+    LaunchedEffect(listState.firstVisibleItemIndex, disappearingSeconds) {
+        if (disappearingSeconds > 0L && listState.firstVisibleItemIndex > 0) {
+            val firstIdx = listState.firstVisibleItemIndex
+            for (i in 0 until minOf(firstIdx, filteredMessages.size)) {
+                val msg = filteredMessages[i]
+                if (!msg.deleted && msg.status == "READ") {
+                    onDeleteMessage(msg.id)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(listState, conversationId) {
         snapshotFlow {
@@ -832,6 +930,41 @@ private fun MessageListPane(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (disappearingSeconds > 0L) {
+                        item(key = "disappearing_banner") {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = Color(0xFF1E293B).copy(alpha = 0.85f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                    .clickable(onClick = onOpenDisappearingDialog)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Timer,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when (disappearingSeconds) {
+                                            120L -> "Disappearing messages are ON. Messages delete 2 minutes after being seen or when scrolled off screen."
+                                            86400L -> "Disappearing messages are ON. Messages delete 24 hours after being seen."
+                                            else -> "Disappearing messages are ON. Messages delete ${disappearingSeconds / 60}m after being seen."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     items(
                         items = filteredMessages,
                         key = { it.id },

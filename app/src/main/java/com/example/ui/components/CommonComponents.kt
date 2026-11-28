@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -60,6 +61,7 @@ fun UserAvatar(
     size: Dp = 48.dp,
     online: Boolean = false,
     isSelfNotes: Boolean = false,
+    showDisappearingBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val bitmap by produceState<android.graphics.Bitmap?>(
@@ -115,10 +117,28 @@ fun UserAvatar(
                 )
             }
         }
-        if (online && !isSelfNotes) {
+        if (showDisappearingBadge && !isSelfNotes) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
+                    .size((size.value * 0.40f).coerceIn(15f, 22f).dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF1E293B))
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Timer,
+                    contentDescription = "Disappearing messages",
+                    tint = Color.White,
+                    modifier = Modifier.size((size.value * 0.24f).coerceIn(9f, 13f).dp)
+                )
+            }
+        }
+        if (online && !isSelfNotes) {
+            Box(
+                modifier = Modifier
+                    .align(if (showDisappearingBadge) Alignment.TopEnd else Alignment.BottomEnd)
                     .size((size.value * 0.26f).coerceIn(10f, 14f).dp)
                     .clip(CircleShape)
                     .background(OnlineGreen)

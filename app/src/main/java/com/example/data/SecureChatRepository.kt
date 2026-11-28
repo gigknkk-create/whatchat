@@ -749,7 +749,8 @@ class SecureChatRepository(
         muted: Boolean? = null,
         hidden: Boolean? = null,
         unreadCount: Long? = null,
-        clearedAtMillis: Long? = null
+        clearedAtMillis: Long? = null,
+        disappearingSeconds: Long? = null
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val path = "users/$uid/chat_prefs/$conversationId"
@@ -766,6 +767,7 @@ class SecureChatRepository(
                     "hidden" to (hidden ?: false),
                     "unreadCount" to (unreadCount ?: 0L),
                     "clearedAtMillis" to (clearedAtMillis ?: 0L),
+                    "disappearingSeconds" to (disappearingSeconds ?: 0L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 ref.set(payload).await()
@@ -774,6 +776,7 @@ class SecureChatRepository(
                 pinned?.let { updates["pinned"] = it }
                 archived?.let { updates["archived"] = it }
                 muted?.let { updates["muted"] = it }
+                disappearingSeconds?.let { updates["disappearingSeconds"] = it.coerceAtLeast(0L) }
                 hidden?.let {
                     updates["hidden"] = it
                     if (it) knownConversations.remove("$uid:$conversationId")
@@ -788,6 +791,27 @@ class SecureChatRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
+        }
+    }
+
+    suspend fun setDisappearingMessages(conversationId: String, seconds: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        val uid = auth.currentUser?.uid ?: return@withContext Result.failure(IllegalStateException("Not signed in"))
+        val path = "conversations/$conversationId"
+        try {
+            requireUserId()
+            db.collection("conversations").document(conversationId).update(
+                mapOf(
+                    "disappearingSeconds" to seconds,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            upsertChatPreference(conversationId, disappearingSeconds = seconds)
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            upsertChatPreference(conversationId, disappearingSeconds = seconds)
+            Result.success(Unit)
         }
     }
 
@@ -1194,13 +1218,14 @@ class SecureChatRepository(
             messageIds.chunked(400).forEach { chunk ->
                 val batch = db.batch()
                 chunk.forEach { msgId ->
-                    batch.update(
-                        msgCollection.document(msgId),
-                        mapOf(
-                            "status" to status,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                    val updateMap = mutableMapOf<String, Any>(
+                        "status" to status,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (status == "READ") {
+                        updateMap["readAt"] = FieldValue.serverTimestamp()
+                    }
+                    batch.update(msgCollection.document(msgId), updateMap)
                 }
                 batch.commit().await()
             }

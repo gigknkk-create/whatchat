@@ -134,6 +134,7 @@ data class ChatPreference(
     val hidden: Boolean = false,
     val unreadCount: Long = 0L,
     val clearedAtMillis: Long = 0L,
+    val disappearingSeconds: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -155,6 +156,7 @@ data class Conversation(
     val createdBy: String = "",
     val lastMessageSenderUid: String? = null,
     val lastMessageKind: String = "NONE",
+    val disappearingSeconds: Long = 0L,
     @ServerTimestamp val lastMessageAt: Timestamp? = null,
     val typingUid: String? = null,
     @ServerTimestamp val typingUpdatedAt: Timestamp? = null,
@@ -184,6 +186,7 @@ data class EncryptedMessage(
     val edited: Boolean = false,
     val deleted: Boolean = false,
     val reaction: String? = null,
+    @ServerTimestamp val readAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -273,6 +276,7 @@ data class DecryptedMessage(
     val messageNumber: Int,
     val chainIndex: Int,
     val decryptedSuccessfully: Boolean,
+    val readAtMillis: Long? = null,
     val timestampMillis: Long
 )
 

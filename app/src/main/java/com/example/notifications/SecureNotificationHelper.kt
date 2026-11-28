@@ -35,9 +35,9 @@ class SecureNotificationHelper(private val context: Context) {
             val bgChannel = NotificationChannel(
                 CHANNEL_BACKGROUND_SERVICE,
                 context.getString(R.string.bg_service_channel_name),
-                NotificationManager.IMPORTANCE_LOW
+                NotificationManager.IMPORTANCE_MIN
             ).apply {
-                description = "Keeps end-to-end encrypted messaging and call signaling ready"
+                description = "Keeps messaging and call signaling ready"
                 setShowBadge(false)
                 enableLights(false)
                 enableVibration(false)
@@ -123,7 +123,7 @@ class SecureNotificationHelper(private val context: Context) {
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(context.getString(R.string.bg_service_notification_title))
             .setContentText(context.getString(R.string.bg_service_notification_text))
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
