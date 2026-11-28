@@ -82,6 +82,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1099,7 +1100,15 @@ private fun MessageBubbleItem(
                 val att = message.attachment
                 if (att != null && !message.deleted) {
                     if (att.mimeType.startsWith("image/")) {
-                        val bmp = remember(decryptedBytes) { MediaCryptoHelper.decodeBitmapOrNull(decryptedBytes) }
+                        val bmp by produceState<android.graphics.Bitmap?>(
+                            initialValue = MediaCryptoHelper.getCachedBitmap(att.attachmentId),
+                            key1 = att.attachmentId,
+                            key2 = decryptedBytes
+                        ) {
+                            if (value == null && decryptedBytes != null) {
+                                value = MediaCryptoHelper.decodeBitmapCached(att.attachmentId, decryptedBytes)
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

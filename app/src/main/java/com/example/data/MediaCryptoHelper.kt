@@ -10,6 +10,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -33,6 +34,9 @@ object MediaCryptoHelper {
     const val MAX_ENCRYPTABLE_BYTES = 450_000 // Leaves headroom for Base64 + AES-GCM tag inside 1MB doc limit
     private const val MAX_IMAGE_DIMENSION = 1080
     private const val MAX_AVATAR_DIMENSION = 256
+
+    private val avatarBitmapCache = LruCache<String, Bitmap>(64)
+    private val mediaBitmapCache = LruCache<String, Bitmap>(24)
 
     suspend fun prepareImageFromUri(context: Context, uri: Uri): Result<PreparedMedia> =
         withContext(Dispatchers.IO) {
@@ -154,12 +158,39 @@ object MediaCryptoHelper {
         }
     }
 
+    fun getCachedBitmap(cacheKey: String): Bitmap? = mediaBitmapCache.get(cacheKey)
+
+    suspend fun decodeBitmapCached(cacheKey: String, bytes: ByteArray?): Bitmap? {
+        if (bytes == null || bytes.isEmpty()) return null
+        mediaBitmapCache.get(cacheKey)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            decodeBitmapOrNull(bytes)?.also { bmp ->
+                mediaBitmapCache.put(cacheKey, bmp)
+            }
+        }
+    }
+
     fun decodeBitmapOrNull(bytes: ByteArray?): Bitmap? {
         if (bytes == null || bytes.isEmpty()) return null
         return try {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         } catch (_: Exception) {
             null
+        }
+    }
+
+    fun getCachedBase64Bitmap(base64: String?): Bitmap? {
+        if (base64.isNullOrBlank()) return null
+        return avatarBitmapCache.get(base64)
+    }
+
+    suspend fun decodeBase64BitmapCached(base64: String?): Bitmap? {
+        if (base64.isNullOrBlank()) return null
+        avatarBitmapCache.get(base64)?.let { return it }
+        return withContext(Dispatchers.Default) {
+            decodeBase64BitmapOrNull(base64)?.also { bmp ->
+                avatarBitmapCache.put(base64, bmp)
+            }
         }
     }
 

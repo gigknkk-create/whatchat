@@ -91,6 +91,9 @@ class SecureChatViewModel(
     private val _selectedConversationId = MutableStateFlow<String?>(null)
     val selectedConversationId: StateFlow<String?> = _selectedConversationId.asStateFlow()
 
+    private val _optimisticConversation = MutableStateFlow<ConversationListItem?>(null)
+    val optimisticConversation: StateFlow<ConversationListItem?> = _optimisticConversation.asStateFlow()
+
     private val _snackbarMessage = MutableStateFlow<String?>(null)
     val snackbarMessage: StateFlow<String?> = _snackbarMessage.asStateFlow()
 
@@ -488,20 +491,53 @@ class SecureChatViewModel(
     }
 
     fun openSelfNotes() {
-        viewModelScope.launch {
+        val convId = repository.conversationIdFor(currentUserId, currentUserId)
+        val selfProfile = myPublicProfile.value
+        _optimisticConversation.value = ConversationListItem(
+            conversation = Conversation(
+                id = convId,
+                participantUids = listOf(currentUserId),
+                createdBy = currentUserId,
+                lastMessageKind = "NONE"
+            ),
+            peerProfile = selfProfile,
+            preference = ChatPreference(conversationId = convId),
+            isSelfNotes = true,
+            previewText = "Personal notes",
+            isPeerTyping = false,
+            lastTimestampMillis = System.currentTimeMillis()
+        )
+        openConversation(convId)
+        viewModelScope.launch(Dispatchers.IO) {
             repository.ensureConversationExists(currentUserId, currentUserId)
-                .onSuccess { convId -> openConversation(convId) }
-                .onFailure { showSnackbar(friendlyError(it, "Could not open Saved Notes")) }
+                .onFailure { showSnackbar(friendlyError(it, "Could not sync Saved Notes")) }
         }
     }
 
     fun startChatWithProfile(profile: PublicProfile) {
-        viewModelScope.launch {
-            coordinator.cacheProfile(profile)
+        val convId = repository.conversationIdFor(currentUserId, profile.userId)
+        val isSelf = profile.userId == currentUserId
+        coordinator.cacheProfile(profile)
+        _optimisticConversation.value = ConversationListItem(
+            conversation = Conversation(
+                id = convId,
+                participantUids = if (isSelf) listOf(currentUserId) else listOf(currentUserId, profile.userId).sorted(),
+                createdBy = currentUserId,
+                lastMessageKind = "NONE"
+            ),
+            peerProfile = profile,
+            preference = ChatPreference(conversationId = convId),
+            isSelfNotes = isSelf,
+            previewText = if (isSelf) "Personal notes" else "End-to-end encrypted",
+            isPeerTyping = false,
+            lastTimestampMillis = System.currentTimeMillis()
+        )
+        // Open conversation immediately (0ms lag) while syncing contact & conversation in background
+        openConversation(convId)
+        viewModelScope.launch(Dispatchers.IO) {
             repository.addContact(profile)
             repository.ensureConversationExists(currentUserId, profile.userId)
-                .onSuccess { convId -> openConversation(convId) }
-                .onFailure { showSnackbar(friendlyError(it, "Could not start chat")) }
+                .onFailure { showSnackbar(friendlyError(it, "Could not sync chat")) }
         }
     }
 

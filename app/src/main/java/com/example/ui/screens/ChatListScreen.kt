@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -97,6 +99,7 @@ fun ChatListScreen(
     onToggleMute: (String, Boolean) -> Unit,
     onClearHistory: (String) -> Unit,
     onDeleteConversation: (String) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier
 ) {
     var actionTarget by remember { mutableStateOf<ConversationListItem?>(null) }
@@ -318,6 +321,7 @@ fun ChatListScreen(
                     )
                 } else {
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 96.dp)
                     ) {
@@ -328,7 +332,8 @@ fun ChatListScreen(
                             } else {
                                 item.peerProfile?.displayName ?: "Contact"
                             }
-                            Row(
+                            Column(modifier = Modifier.animateItem()) {
+                                Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
@@ -428,11 +433,12 @@ fun ChatListScreen(
                                         }
                                     }
                                 }
+                                }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                                    modifier = Modifier.padding(start = 82.dp)
+                                )
                             }
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                                modifier = Modifier.padding(start = 82.dp)
-                            )
                         }
                     }
                 }

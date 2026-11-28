@@ -7,6 +7,18 @@ import android.os.Build
 import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -21,6 +33,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.outlined.Chat
@@ -112,6 +125,12 @@ data class DeepLinkLaunchEvent(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+private data class AuthRootUser(
+    val uid: String,
+    val displayName: String,
+    val email: String?
+)
+
 @Composable
 fun SecureChatApp(
     launchEvent: DeepLinkLaunchEvent? = null,
@@ -123,23 +142,34 @@ fun SecureChatApp(
     }
 
     val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
-    val user = currentUser
+    val authRootUser = currentUser?.let {
+        AuthRootUser(
+            uid = it.uid,
+            displayName = it.displayName ?: "",
+            email = it.email
+        )
+    }
 
-    if (user == null) {
-        SecureChatTheme {
-            AuthScreen(onAuthSuccess = {})
-            InAppUpdateDialogHost()
-        }
-    } else {
-        key(user.uid) {
-            AuthenticatedSecureChatHost(
-                currentUserId = user.uid,
-                googleDisplayName = user.displayName ?: "",
-                googleEmail = user.email,
-                launchEvent = launchEvent,
-                onConsumeLaunchEvent = onConsumeLaunchEvent
-            )
-            InAppUpdateDialogHost()
+    Crossfade(
+        targetState = authRootUser,
+        animationSpec = tween(durationMillis = 220),
+        label = "auth_root_transition"
+    ) { user ->
+        if (user == null) {
+            SecureChatTheme {
+                AuthScreen(onAuthSuccess = {})
+                InAppUpdateDialogHost()
+            }
+        } else {
+            key(user.uid) {
+                AuthenticatedSecureChatHost(
+                    currentUserId = user.uid,
+                    googleDisplayName = user.displayName,
+                    googleEmail = user.email,
+                    launchEvent = launchEvent,
+                    onConsumeLaunchEvent = onConsumeLaunchEvent
+                )
+            }
         }
     }
 }
@@ -196,6 +226,7 @@ private fun AuthenticatedSecureChatHost(
     val chatFilter by viewModel.chatFilter.collectAsStateWithLifecycle()
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedConversationId by viewModel.selectedConversationId.collectAsStateWithLifecycle()
+    val optimisticConversation by viewModel.optimisticConversation.collectAsStateWithLifecycle()
     val conversationsState by viewModel.conversationItems.collectAsStateWithLifecycle()
     val totalUnreadCount by viewModel.totalUnreadCount.collectAsStateWithLifecycle()
     val activeMessagesState by viewModel.activeMessages.collectAsStateWithLifecycle()
@@ -460,6 +491,8 @@ private fun AuthenticatedSecureChatHost(
                 } else {
                     val allConversations = (conversationsState as? UiState.Success)?.data ?: emptyList()
                     val selectedConversation = allConversations.firstOrNull { it.conversation.id == selectedConversationId }
+                        ?: optimisticConversation?.takeIf { it.conversation.id == selectedConversationId }
+                    val chatListState = rememberLazyListState()
 
                     BoxWithConstraints(
                         modifier = Modifier
@@ -469,103 +502,111 @@ private fun AuthenticatedSecureChatHost(
                         val isExpandedDesktop = maxWidth >= 720.dp
 
                         val tabListContent: @Composable (Modifier) -> Unit = { contentMod ->
-                            when (selectedTab) {
-                                MainTab.CHATS -> ChatListScreen(
-                                    myProfile = myPublicProfile,
-                                    conversationsState = conversationsState,
-                                    presenceNowMillis = presenceClockMillis,
-                                    selectedConversationId = selectedConversationId,
-                                    searchQuery = searchQuery,
-                                    activeFilter = chatFilter,
-                                    onSearchQueryChange = viewModel::setSearchQuery,
-                                    onFilterChange = viewModel::setChatFilter,
-                                    onSelectConversation = viewModel::openConversation,
-                                    onOpenNewChat = { viewModel.selectTab(MainTab.CONTACTS) },
-                                    onOpenSelfNotes = viewModel::openSelfNotes,
-                                    onTogglePin = viewModel::togglePin,
-                                    onToggleArchive = viewModel::toggleArchive,
-                                    onToggleMute = viewModel::toggleMute,
-                                    onClearHistory = viewModel::clearChatHistory,
-                                    onDeleteConversation = viewModel::deleteConversationForMe,
-                                    modifier = contentMod
-                                )
-                                MainTab.CALLS -> CallHistoryScreen(
-                                    calls = callHistory,
-                                    presenceNowMillis = presenceClockMillis,
-                                    onCallBackAudio = { item ->
-                                        val peerUid = if (item.isOutgoing) item.call.calleeUid else item.call.callerUid
-                                        runCallWithPermissions(false) {
-                                            viewModel.startCall(item.call.conversationId, peerUid, "AUDIO")
-                                        }
-                                    },
-                                    onCallBackVideo = { item ->
-                                        val peerUid = if (item.isOutgoing) item.call.calleeUid else item.call.callerUid
-                                        runCallWithPermissions(true) {
-                                            viewModel.startCall(item.call.conversationId, peerUid, "VIDEO")
-                                        }
-                                    },
-                                    modifier = contentMod
-                                )
-                                MainTab.CONTACTS -> ContactsScreen(
-                                    myUsername = userPrivate.username,
-                                    contacts = contacts,
-                                    profileCache = profileCache,
-                                    presenceNowMillis = presenceClockMillis,
-                                    searchResult = usernameSearchResult,
-                                    searchStatus = usernameSearchStatus,
-                                    isSearching = isSearchingUsername,
-                                    onSearchUsername = viewModel::searchUsername,
-                                    onStartChat = viewModel::startChatWithProfile,
-                                    onStartAudioCall = { profile ->
-                                        runCallWithPermissions(false) {
-                                            viewModel.startChatWithProfile(profile)
-                                            val convId = listOf(currentUserId, profile.userId).sorted().joinToString("_")
-                                            viewModel.startCall(convId, profile.userId, "AUDIO")
-                                        }
-                                    },
-                                    onStartVideoCall = { profile ->
-                                        runCallWithPermissions(true) {
-                                            viewModel.startChatWithProfile(profile)
-                                            val convId = listOf(currentUserId, profile.userId).sorted().joinToString("_")
-                                            viewModel.startCall(convId, profile.userId, "VIDEO")
-                                        }
-                                    },
-                                    onVerifySafetyNumber = viewModel::inspectSafetyNumber,
-                                    modifier = contentMod
-                                )
-                                MainTab.SETTINGS -> SettingsScreen(
-                                    userPrivate = userPrivate,
-                                    publicProfile = myPublicProfile,
-                                    presenceNowMillis = presenceClockMillis,
-                                    isBackgroundServiceRunning = isBackgroundServiceRunning,
-                                    localIdentity = localIdentity,
-                                    devices = devices,
-                                    blockedUsers = blockedUsers,
-                                    onUpdateProfile = { name, status -> viewModel.updateProfile(name, status) },
-                                    onUpdateAvatar = { uri ->
-                                        viewModel.updateAvatarFromUri(
-                                            context = context,
-                                            uri = uri,
-                                            currentName = myPublicProfile?.displayName ?: googleDisplayName,
-                                            currentStatus = myPublicProfile?.statusMessage ?: ""
-                                        )
-                                    },
-                                    onUpdateSettings = { r, t, l, n, p, c, tm ->
-                                        viewModel.updateSettings(r, t, l, n, p, c, tm)
-                                    },
-                                    onEnsureBackgroundService = viewModel::ensureBackgroundServiceRunning,
-                                    onRotateSignedPreKey = viewModel::rotateSignedPreKey,
-                                    onReplenishPreKeys = viewModel::replenishOneTimePreKeys,
-                                    onUnblockUser = viewModel::unblockUser,
-                                    onSignOut = {
-                                        performSecureSignOut(
-                                            credentialManager = credentialManager,
-                                            scope = scope,
-                                            beforeSignOut = { viewModel.prepareForSignOut() }
-                                        )
-                                    },
-                                    modifier = contentMod
-                                )
+                            Crossfade(
+                                targetState = selectedTab,
+                                animationSpec = tween(durationMillis = 160),
+                                label = "main_tab_crossfade",
+                                modifier = contentMod
+                            ) { currentTab ->
+                                when (currentTab) {
+                                    MainTab.CHATS -> ChatListScreen(
+                                        myProfile = myPublicProfile,
+                                        conversationsState = conversationsState,
+                                        presenceNowMillis = presenceClockMillis,
+                                        selectedConversationId = selectedConversationId,
+                                        searchQuery = searchQuery,
+                                        activeFilter = chatFilter,
+                                        onSearchQueryChange = viewModel::setSearchQuery,
+                                        onFilterChange = viewModel::setChatFilter,
+                                        onSelectConversation = viewModel::openConversation,
+                                        onOpenNewChat = { viewModel.selectTab(MainTab.CONTACTS) },
+                                        onOpenSelfNotes = viewModel::openSelfNotes,
+                                        onTogglePin = viewModel::togglePin,
+                                        onToggleArchive = viewModel::toggleArchive,
+                                        onToggleMute = viewModel::toggleMute,
+                                        onClearHistory = viewModel::clearChatHistory,
+                                        onDeleteConversation = viewModel::deleteConversationForMe,
+                                        listState = chatListState,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    MainTab.CALLS -> CallHistoryScreen(
+                                        calls = callHistory,
+                                        presenceNowMillis = presenceClockMillis,
+                                        onCallBackAudio = { item ->
+                                            val peerUid = if (item.isOutgoing) item.call.calleeUid else item.call.callerUid
+                                            runCallWithPermissions(false) {
+                                                viewModel.startCall(item.call.conversationId, peerUid, "AUDIO")
+                                            }
+                                        },
+                                        onCallBackVideo = { item ->
+                                            val peerUid = if (item.isOutgoing) item.call.calleeUid else item.call.callerUid
+                                            runCallWithPermissions(true) {
+                                                viewModel.startCall(item.call.conversationId, peerUid, "VIDEO")
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    MainTab.CONTACTS -> ContactsScreen(
+                                        myUsername = userPrivate.username,
+                                        contacts = contacts,
+                                        profileCache = profileCache,
+                                        presenceNowMillis = presenceClockMillis,
+                                        searchResult = usernameSearchResult,
+                                        searchStatus = usernameSearchStatus,
+                                        isSearching = isSearchingUsername,
+                                        onSearchUsername = viewModel::searchUsername,
+                                        onStartChat = viewModel::startChatWithProfile,
+                                        onStartAudioCall = { profile ->
+                                            runCallWithPermissions(false) {
+                                                viewModel.startChatWithProfile(profile)
+                                                val convId = listOf(currentUserId, profile.userId).sorted().joinToString("_")
+                                                viewModel.startCall(convId, profile.userId, "AUDIO")
+                                            }
+                                        },
+                                        onStartVideoCall = { profile ->
+                                            runCallWithPermissions(true) {
+                                                viewModel.startChatWithProfile(profile)
+                                                val convId = listOf(currentUserId, profile.userId).sorted().joinToString("_")
+                                                viewModel.startCall(convId, profile.userId, "VIDEO")
+                                            }
+                                        },
+                                        onVerifySafetyNumber = viewModel::inspectSafetyNumber,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    MainTab.SETTINGS -> SettingsScreen(
+                                        userPrivate = userPrivate,
+                                        publicProfile = myPublicProfile,
+                                        presenceNowMillis = presenceClockMillis,
+                                        isBackgroundServiceRunning = isBackgroundServiceRunning,
+                                        localIdentity = localIdentity,
+                                        devices = devices,
+                                        blockedUsers = blockedUsers,
+                                        onUpdateProfile = { name, status -> viewModel.updateProfile(name, status) },
+                                        onUpdateAvatar = { uri ->
+                                            viewModel.updateAvatarFromUri(
+                                                context = context,
+                                                uri = uri,
+                                                currentName = myPublicProfile?.displayName ?: googleDisplayName,
+                                                currentStatus = myPublicProfile?.statusMessage ?: ""
+                                            )
+                                        },
+                                        onUpdateSettings = { r, t, l, n, p, c, tm ->
+                                            viewModel.updateSettings(r, t, l, n, p, c, tm)
+                                        },
+                                        onEnsureBackgroundService = viewModel::ensureBackgroundServiceRunning,
+                                        onRotateSignedPreKey = viewModel::rotateSignedPreKey,
+                                        onReplenishPreKeys = viewModel::replenishOneTimePreKeys,
+                                        onUnblockUser = viewModel::unblockUser,
+                                        onSignOut = {
+                                            performSecureSignOut(
+                                                credentialManager = credentialManager,
+                                                scope = scope,
+                                                beforeSignOut = { viewModel.prepareForSignOut() }
+                                            )
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
 
@@ -704,144 +745,178 @@ private fun AuthenticatedSecureChatHost(
                                 }
                             }
                         } else {
-                            if (selectedConversation != null) {
-                                val peerUid = selectedConversation.conversation.participantUids
-                                    .firstOrNull { it != currentUserId } ?: currentUserId
-                                val isBlocked = blockedUsers.any { it.blockedUid == peerUid }
-                                Scaffold(
-                                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                                    modifier = Modifier.fillMaxSize()
-                                ) { innerPadding ->
-                                    ConversationScreen(
-                                        currentUserId = currentUserId,
-                                        conversationItem = selectedConversation,
-                                        messagesState = activeMessagesState,
-                                        decryptedMediaCache = decryptedMediaCache,
-                                        uploadProgress = uploadProgress,
-                                        downloadingAttachmentIds = downloadingAttachments,
-                                        isBlocked = isBlocked,
-                                        presenceNowMillis = presenceClockMillis,
-                                        isInstantVoiceAllowedForPeer = trustedCallerUids.contains(peerUid),
-                                        canStartInstantVoice = canStartInstantVoiceWithPeer,
-                                        showBackButton = true,
-                                        onBack = viewModel::closeConversation,
-                                        onSendMessage = { txt, reply ->
-                                            viewModel.sendMessage(selectedConversation.conversation.id, peerUid, txt, reply)
-                                        },
-                                        onEditMessage = { orig, txt ->
-                                            viewModel.editMessage(selectedConversation.conversation.id, peerUid, orig, txt)
-                                        },
-                                        onDeleteMessage = { msgId ->
-                                            viewModel.deleteMessage(selectedConversation.conversation.id, msgId)
-                                        },
-                                        onReactMessage = { msgId, emoji ->
-                                            viewModel.reactToMessage(selectedConversation.conversation.id, msgId, emoji)
-                                        },
-                                        onForwardMessage = { msg -> forwardMessageTarget = msg },
-                                        onTypingChanged = { typing ->
-                                            viewModel.onTypingChanged(selectedConversation.conversation.id, typing)
-                                        },
-                                        onSendImage = { uri ->
-                                            viewModel.sendEncryptedImage(context, selectedConversation.conversation.id, peerUid, uri)
-                                        },
-                                        onSendDocument = { uri ->
-                                            viewModel.sendEncryptedDocument(context, selectedConversation.conversation.id, peerUid, uri)
-                                        },
-                                        onLoadAttachment = { att ->
-                                            viewModel.loadEncryptedAttachment(selectedConversation.conversation.id, att)
-                                        },
-                                        onViewFullImage = { att, bytes -> fullScreenImage = att to bytes },
-                                        onDownloadAttachment = { att ->
-                                            viewModel.downloadAttachmentToDevice(context, selectedConversation.conversation.id, att)
-                                        },
-                                        onStartAudioCall = {
-                                            runCallWithPermissions(false) {
-                                                viewModel.startCall(selectedConversation.conversation.id, peerUid, "AUDIO")
-                                            }
-                                        },
-                                        onStartVideoCall = {
-                                            runCallWithPermissions(true) {
-                                                viewModel.startCall(selectedConversation.conversation.id, peerUid, "VIDEO")
-                                            }
-                                        },
-                                        onStartInstantVoice = {
-                                            runCallWithPermissions(false) {
-                                                viewModel.startCall(selectedConversation.conversation.id, peerUid, "INSTANT_AUDIO")
-                                            }
-                                        },
-                                        onToggleInstantVoice = { enabled ->
-                                            if (enabled) {
+                            AnimatedContent(
+                                targetState = selectedConversation,
+                                contentKey = { it?.conversation?.id ?: "__HOME__" },
+                                transitionSpec = {
+                                    val easing = FastOutSlowInEasing
+                                    if (targetState != null && initialState == null) {
+                                        // WhatsApp-style forward push into chat
+                                        (slideInHorizontally(tween(240, easing = easing)) { it } +
+                                            fadeIn(tween(180))) togetherWith
+                                            (slideOutHorizontally(tween(240, easing = easing)) { -it / 4 } +
+                                                fadeOut(tween(200)))
+                                    } else if (targetState == null && initialState != null) {
+                                        // WhatsApp-style pop back to chat list
+                                        (slideInHorizontally(tween(240, easing = easing)) { -it / 4 } +
+                                            fadeIn(tween(180))) togetherWith
+                                            (slideOutHorizontally(tween(240, easing = easing)) { it } +
+                                                fadeOut(tween(200)))
+                                    } else {
+                                        fadeIn(tween(160)) togetherWith fadeOut(tween(160))
+                                    }
+                                },
+                                label = "whatsapp_chat_navigation"
+                            ) { targetConv ->
+                                if (targetConv != null) {
+                                    val peerUid = targetConv.conversation.participantUids
+                                        .firstOrNull { it != currentUserId } ?: currentUserId
+                                    val isBlocked = blockedUsers.any { it.blockedUid == peerUid }
+                                    Scaffold(
+                                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { innerPadding ->
+                                        ConversationScreen(
+                                            currentUserId = currentUserId,
+                                            conversationItem = targetConv,
+                                            messagesState = activeMessagesState,
+                                            decryptedMediaCache = decryptedMediaCache,
+                                            uploadProgress = uploadProgress,
+                                            downloadingAttachmentIds = downloadingAttachments,
+                                            isBlocked = isBlocked,
+                                            presenceNowMillis = presenceClockMillis,
+                                            isInstantVoiceAllowedForPeer = trustedCallerUids.contains(peerUid),
+                                            canStartInstantVoice = canStartInstantVoiceWithPeer,
+                                            showBackButton = true,
+                                            onBack = viewModel::closeConversation,
+                                            onSendMessage = { txt, reply ->
+                                                viewModel.sendMessage(targetConv.conversation.id, peerUid, txt, reply)
+                                            },
+                                            onEditMessage = { orig, txt ->
+                                                viewModel.editMessage(targetConv.conversation.id, peerUid, orig, txt)
+                                            },
+                                            onDeleteMessage = { msgId ->
+                                                viewModel.deleteMessage(targetConv.conversation.id, msgId)
+                                            },
+                                            onReactMessage = { msgId, emoji ->
+                                                viewModel.reactToMessage(targetConv.conversation.id, msgId, emoji)
+                                            },
+                                            onForwardMessage = { msg -> forwardMessageTarget = msg },
+                                            onTypingChanged = { typing ->
+                                                viewModel.onTypingChanged(targetConv.conversation.id, typing)
+                                            },
+                                            onSendImage = { uri ->
+                                                viewModel.sendEncryptedImage(context, targetConv.conversation.id, peerUid, uri)
+                                            },
+                                            onSendDocument = { uri ->
+                                                viewModel.sendEncryptedDocument(context, targetConv.conversation.id, peerUid, uri)
+                                            },
+                                            onLoadAttachment = { att ->
+                                                viewModel.loadEncryptedAttachment(targetConv.conversation.id, att)
+                                            },
+                                            onViewFullImage = { att, bytes -> fullScreenImage = att to bytes },
+                                            onDownloadAttachment = { att ->
+                                                viewModel.downloadAttachmentToDevice(context, targetConv.conversation.id, att)
+                                            },
+                                            onStartAudioCall = {
                                                 runCallWithPermissions(false) {
-                                                    viewModel.setInstantVoiceAccess(peerUid, true)
+                                                    viewModel.startCall(targetConv.conversation.id, peerUid, "AUDIO")
                                                 }
-                                            } else {
-                                                viewModel.setInstantVoiceAccess(peerUid, false)
-                                            }
-                                        },
-                                        onInspectSafetyNumber = {
-                                            viewModel.inspectSafetyNumber(
-                                                peerUid = peerUid,
-                                                peerName = selectedConversation.peerProfile?.displayName ?: "Saved Notes",
-                                                peerUsername = selectedConversation.peerProfile?.username ?: userPrivate.username
-                                            )
-                                        },
-                                        onClearHistory = { viewModel.clearChatHistory(selectedConversation.conversation.id) },
-                                        onToggleBlock = {
-                                            if (isBlocked) viewModel.unblockUser(peerUid)
-                                            else viewModel.blockUser(peerUid, selectedConversation.peerProfile?.username ?: "user")
-                                        },
-                                        onReportUser = { reason ->
-                                            viewModel.reportUser(peerUid, reason, selectedConversation.conversation.id)
-                                        },
-                                        modifier = Modifier.padding(innerPadding)
-                                    )
-                                }
-                            } else {
-                                Scaffold(
-                                    snackbarHost = { SnackbarHost(snackbarHostState) },
-                                    bottomBar = {
-                                        NavigationBar(
-                                            containerColor = MaterialTheme.colorScheme.surface,
-                                            tonalElevation = 0.dp
-                                        ) {
-                                            NavDestinations(totalUnreadCount).forEach { dest ->
-                                                val selected = selectedTab == dest.tab
-                                                NavigationBarItem(
-                                                    selected = selected,
-                                                    onClick = { viewModel.selectTab(dest.tab) },
-                                                    icon = { NavIconWithBadge(dest, selected) },
-                                                    label = { Text(dest.label) },
-                                                    modifier = Modifier.testTag("nav_${dest.tab.name.lowercase()}")
+                                            },
+                                            onStartVideoCall = {
+                                                runCallWithPermissions(true) {
+                                                    viewModel.startCall(targetConv.conversation.id, peerUid, "VIDEO")
+                                                }
+                                            },
+                                            onStartInstantVoice = {
+                                                runCallWithPermissions(false) {
+                                                    viewModel.startCall(targetConv.conversation.id, peerUid, "INSTANT_AUDIO")
+                                                }
+                                            },
+                                            onToggleInstantVoice = { enabled ->
+                                                if (enabled) {
+                                                    runCallWithPermissions(false) {
+                                                        viewModel.setInstantVoiceAccess(peerUid, true)
+                                                    }
+                                                } else {
+                                                    viewModel.setInstantVoiceAccess(peerUid, false)
+                                                }
+                                            },
+                                            onInspectSafetyNumber = {
+                                                viewModel.inspectSafetyNumber(
+                                                    peerUid = peerUid,
+                                                    peerName = targetConv.peerProfile?.displayName ?: "Saved Notes",
+                                                    peerUsername = targetConv.peerProfile?.username ?: userPrivate.username
                                                 )
+                                            },
+                                            onClearHistory = { viewModel.clearChatHistory(targetConv.conversation.id) },
+                                            onToggleBlock = {
+                                                if (isBlocked) viewModel.unblockUser(peerUid)
+                                                else viewModel.blockUser(peerUid, targetConv.peerProfile?.username ?: "user")
+                                            },
+                                            onReportUser = { reason ->
+                                                viewModel.reportUser(peerUid, reason, targetConv.conversation.id)
+                                            },
+                                            modifier = Modifier.padding(innerPadding)
+                                        )
+                                    }
+                                } else {
+                                    Scaffold(
+                                        snackbarHost = { SnackbarHost(snackbarHostState) },
+                                        bottomBar = {
+                                            NavigationBar(
+                                                containerColor = MaterialTheme.colorScheme.surface,
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                NavDestinations(totalUnreadCount).forEach { dest ->
+                                                    val selected = selectedTab == dest.tab
+                                                    NavigationBarItem(
+                                                        selected = selected,
+                                                        onClick = { viewModel.selectTab(dest.tab) },
+                                                        icon = { NavIconWithBadge(dest, selected) },
+                                                        label = { Text(dest.label) },
+                                                        modifier = Modifier.testTag("nav_${dest.tab.name.lowercase()}")
+                                                    )
+                                                }
                                             }
-                                        }
-                                    },
-                                    modifier = Modifier.fillMaxSize()
-                                ) { innerPadding ->
-                                    tabListContent(Modifier.padding(innerPadding))
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    ) { innerPadding ->
+                                        tabListContent(Modifier.padding(innerPadding))
+                                    }
                                 }
                             }
                         }
 
                         // Active Call (WebRTC)
-                        activeCall?.let { callState ->
-                            ActiveCallScreen(
-                                state = callState,
-                                eglBaseContext = viewModel.eglBaseContext,
-                                localVideoTrack = localVideoTrack,
-                                remoteVideoTrack = remoteVideoTrack,
-                                iceStatus = callIceStatus,
-                                onToggleMute = viewModel::toggleCallMute,
-                                onToggleSpeaker = viewModel::toggleCallSpeaker,
-                                onToggleCamera = viewModel::toggleCallCamera,
-                                onSwitchCamera = viewModel::switchCallCamera,
-                                onTogglePip = viewModel::toggleCallPip,
-                                onEndCall = viewModel::endActiveCall
-                            )
+                        AnimatedVisibility(
+                            visible = activeCall != null,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 8 },
+                            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 8 }
+                        ) {
+                            activeCall?.let { callState ->
+                                ActiveCallScreen(
+                                    state = callState,
+                                    eglBaseContext = viewModel.eglBaseContext,
+                                    localVideoTrack = localVideoTrack,
+                                    remoteVideoTrack = remoteVideoTrack,
+                                    iceStatus = callIceStatus,
+                                    onToggleMute = viewModel::toggleCallMute,
+                                    onToggleSpeaker = viewModel::toggleCallSpeaker,
+                                    onToggleCamera = viewModel::toggleCallCamera,
+                                    onSwitchCamera = viewModel::switchCallCamera,
+                                    onTogglePip = viewModel::toggleCallPip,
+                                    onEndCall = viewModel::endActiveCall
+                                )
+                            }
                         }
 
                         // Incoming Call
-                        if (activeCall == null) {
+                        AnimatedVisibility(
+                            visible = activeCall == null && incomingCall != null,
+                            enter = fadeIn(tween(180)) + slideInVertically(tween(220)) { it / 8 },
+                            exit = fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 8 }
+                        ) {
                             incomingCall?.let { incoming ->
                                 IncomingCallOverlay(
                                     incomingCall = incoming,
@@ -911,6 +986,7 @@ private fun AuthenticatedSecureChatHost(
                 }
             }
         }
+        InAppUpdateDialogHost()
     }
 }
 

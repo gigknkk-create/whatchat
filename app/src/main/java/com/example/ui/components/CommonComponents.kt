@@ -24,6 +24,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,7 +62,14 @@ fun UserAvatar(
     isSelfNotes: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val bitmap = remember(avatarBase64) { MediaCryptoHelper.decodeBase64BitmapOrNull(avatarBase64) }
+    val bitmap by produceState<android.graphics.Bitmap?>(
+        initialValue = MediaCryptoHelper.getCachedBase64Bitmap(avatarBase64),
+        key1 = avatarBase64
+    ) {
+        if (value == null && !avatarBase64.isNullOrBlank()) {
+            value = MediaCryptoHelper.decodeBase64BitmapCached(avatarBase64)
+        }
+    }
     val initials = remember(displayName) {
         displayName.trim()
             .split(" ")
