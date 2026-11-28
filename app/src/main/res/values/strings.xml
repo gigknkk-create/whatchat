@@ -37,6 +37,4 @@
     <string name="bg_service_notification_text">Double Ratchet encryption active &amp; ready</string>
     <string name="active_call_channel_name">Active Encrypted Call</string>
     <string name="error_generic">Something went wrong. Please try again.</string>
-    <!-- Default Web Client ID placeholder to prevent runtime resource not found crashes -->
-    <string name="default_web_client_id" translatable="false"></string>
 </resources>
