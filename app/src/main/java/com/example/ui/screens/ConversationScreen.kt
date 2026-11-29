@@ -9,9 +9,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -335,6 +344,14 @@ fun ConversationScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = conversationItem.isPeerTyping,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            InChatTypingIndicator(peerName = peerTitle)
         }
 
         IsolatedMessageComposer(
@@ -833,8 +850,11 @@ private fun MessageListPane(
         if (disappearingSeconds > 0L) {
             val ttlMs = disappearingSeconds * 1000L
             base.filter { msg ->
-                if (!msg.deleted && msg.status == "READ" && msg.readAtMillis != null) {
-                    val elapsed = nowMs.longValue - msg.readAtMillis
+                if (msg.deleted) {
+                    false
+                } else if (msg.status == "READ") {
+                    val baseline = msg.readAtMillis ?: msg.timestampMillis
+                    val elapsed = nowMs.longValue - baseline
                     elapsed < ttlMs
                 } else {
                     true
@@ -1803,4 +1823,54 @@ private fun MessageBubbleItem(
         }
     }
 }
+}
+
+@Composable
+private fun InChatTypingIndicator(
+    peerName: String,
+    modifier: Modifier = Modifier
+) {
+    val infiniteTransition = rememberInfiniteTransition(label = "typing_dots")
+    val alpha1 by infiniteTransition.animateFloat(
+        initialValue = 0.2f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "dot1"
+    )
+    val alpha2 by infiniteTransition.animateFloat(
+        initialValue = 0.2f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(500, delayMillis = 150), RepeatMode.Reverse), label = "dot2"
+    )
+    val alpha3 by infiniteTransition.animateFloat(
+        initialValue = 0.2f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(500, delayMillis = 300), RepeatMode.Reverse), label = "dot3"
+    )
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            shape = RoundedCornerShape(12.dp),
+            tonalElevation = 2.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "$peerName is typing",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF00A884),
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Box(Modifier.size(4.dp).background(Color(0xFF00A884).copy(alpha = alpha1), CircleShape))
+                Box(Modifier.size(4.dp).background(Color(0xFF00A884).copy(alpha = alpha2), CircleShape))
+                Box(Modifier.size(4.dp).background(Color(0xFF00A884).copy(alpha = alpha3), CircleShape))
+            }
+        }
+    }
 }

@@ -101,6 +101,10 @@ class SecureNotificationHelper(private val context: Context) {
             nm.createNotificationChannels(
                 listOf(bgChannel, msgChannel, callChannel, activeCallChannel, missedChannel)
             )
+            try {
+                nm.cancel(NOTIFICATION_ID_BG_SERVICE)
+            } catch (_: Exception) {
+            }
         }
     }
 

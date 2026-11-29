@@ -554,7 +554,11 @@ class SecureChatViewModel(
                         val now = System.currentTimeMillis()
                         val ttlMs = seconds * 1000L
                         val expired = state.data.filter { msg ->
-                            !msg.deleted && msg.status == "READ" && msg.readAtMillis != null && (now - msg.readAtMillis) >= ttlMs
+                            if (msg.deleted) true
+                            else if (msg.status == "READ") {
+                                val baseline = msg.readAtMillis ?: msg.timestampMillis
+                                (now - baseline) >= ttlMs
+                            } else false
                         }
                         if (expired.isNotEmpty()) {
                             val remaining = state.data.filter { it !in expired }

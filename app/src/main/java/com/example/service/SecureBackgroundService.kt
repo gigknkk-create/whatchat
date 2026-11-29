@@ -98,18 +98,21 @@ class SecureBackgroundService : Service() {
             val appCtx = context.applicationContext
             if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) return
             BackgroundWatchdogJobService.schedulePeriodic(appCtx)
-            val intent = Intent(appCtx, SecureBackgroundService::class.java)
+            // Foreground service notification is disabled so that "WhatChat is Protected"
+            // persistent notification never appears or sticks on user devices.
+            // Push messaging is handled reliably via high-priority FCM (WhatChatMessagingService).
             try {
-                ContextCompat.startForegroundService(appCtx, intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "startForegroundService failed: ${e.message}")
-                BackgroundWatchdogJobService.scheduleImmediateRetry(appCtx)
+                (appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                    ?.cancel(SecureNotificationHelper.NOTIFICATION_ID_BG_SERVICE)
+            } catch (_: Exception) {
             }
         }
 
         fun stop(context: Context) {
             BackgroundWatchdogJobService.cancelAll(context.applicationContext)
             try {
+                (context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                    ?.cancel(SecureNotificationHelper.NOTIFICATION_ID_BG_SERVICE)
                 context.applicationContext.stopService(
                     Intent(context.applicationContext, SecureBackgroundService::class.java)
                 )
