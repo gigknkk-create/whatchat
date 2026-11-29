@@ -225,6 +225,13 @@ fun ConversationScreen(
         conversationItem.conversation.disappearingSeconds,
         conversationItem.preference.disappearingSeconds
     )
+    var prevDisappearingSeconds by remember(conversationId) { mutableLongStateOf(disappearingSeconds) }
+    LaunchedEffect(disappearingSeconds) {
+        if (prevDisappearingSeconds > 0L && disappearingSeconds == 0L) {
+            onClearHistory()
+        }
+        prevDisappearingSeconds = disappearingSeconds
+    }
     var replyTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editSeedVersion by remember(conversationId) { mutableIntStateOf(0) }
@@ -344,14 +351,6 @@ fun ConversationScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
             }
-        }
-
-        AnimatedVisibility(
-            visible = conversationItem.isPeerTyping,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            InChatTypingIndicator(peerName = peerTitle)
         }
 
         IsolatedMessageComposer(
@@ -838,7 +837,8 @@ private fun MessageListPane(
         cachedMessages = messagesState.data
     }
     val messages = if (messagesState is UiState.Success) messagesState.data else cachedMessages
-    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds, nowMs.longValue) {
+    val scrolledOffIds = remember(conversationId, disappearingSeconds) { androidx.compose.runtime.mutableStateListOf<String>() }
+    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds, nowMs.longValue, scrolledOffIds.size) {
         val base = if (!showInChatSearch || inChatQuery.isBlank()) messages
         else {
             val q = inChatQuery.trim().lowercase()
@@ -850,7 +850,7 @@ private fun MessageListPane(
         if (disappearingSeconds > 0L) {
             val ttlMs = disappearingSeconds * 1000L
             base.filter { msg ->
-                if (msg.deleted) {
+                if (msg.deleted || scrolledOffIds.contains(msg.id)) {
                     false
                 } else if (msg.status == "READ") {
                     val baseline = msg.readAtMillis ?: msg.timestampMillis
@@ -869,6 +869,23 @@ private fun MessageListPane(
         ((messagesState as? UiState.Success)?.data?.lastIndex ?: 0).coerceAtLeast(0)
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialLastIdx)
+
+    LaunchedEffect(listState.firstVisibleItemIndex, disappearingSeconds) {
+        if (disappearingSeconds > 0L && filteredMessages.isNotEmpty()) {
+            val offset = if (disappearingSeconds > 0L) 1 else 0
+            val firstVisibleMsgIndex = (listState.firstVisibleItemIndex - offset).coerceAtLeast(0)
+            if (firstVisibleMsgIndex > 0) {
+                for (i in 0 until firstVisibleMsgIndex) {
+                    if (i < filteredMessages.size) {
+                        val id = filteredMessages[i].id
+                        if (!scrolledOffIds.contains(id)) {
+                            scrolledOffIds.add(id)
+                        }
+                    }
+                }
+            }
+        }
+    }
     var initialScrolled by remember(conversationId) {
         mutableStateOf((messagesState as? UiState.Success)?.data?.isNotEmpty() == true)
     }
@@ -1010,6 +1027,24 @@ private fun MessageListPane(
                             onViewFullImage = onViewFullImage,
                             onDownloadAttachment = onDownloadAttachment
                         )
+                    }
+
+                    if (isPeerTyping) {
+                        item(key = "in_chat_typing_row") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, top = 2.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "typing...",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                                    color = Color(0xFF00A884),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1819,57 +1854,6 @@ private fun MessageBubbleItem(
                     fontSize = 14.sp,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                 )
-            }
-        }
-    }
-}
-}
-
-@Composable
-private fun InChatTypingIndicator(
-    peerName: String,
-    modifier: Modifier = Modifier
-) {
-    val infiniteTransition = rememberInfiniteTransition(label = "typing_dots")
-    val alpha1 by infiniteTransition.animateFloat(
-        initialValue = 0.2f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(500), RepeatMode.Reverse), label = "dot1"
-    )
-    val alpha2 by infiniteTransition.animateFloat(
-        initialValue = 0.2f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(500, delayMillis = 150), RepeatMode.Reverse), label = "dot2"
-    )
-    val alpha3 by infiniteTransition.animateFloat(
-        initialValue = 0.2f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(500, delayMillis = 300), RepeatMode.Reverse), label = "dot3"
-    )
-
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(12.dp),
-            tonalElevation = 2.dp
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "$peerName is typing",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF00A884),
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.width(2.dp))
-                Box(Modifier.size(4.dp).background(Color(0xFF00A884).copy(alpha = alpha1), CircleShape))
-                Box(Modifier.size(4.dp).background(Color(0xFF00A884).copy(alpha = alpha2), CircleShape))
-                Box(Modifier.size(4.dp).background(Color(0xFF00A884).copy(alpha = alpha3), CircleShape))
             }
         }
     }

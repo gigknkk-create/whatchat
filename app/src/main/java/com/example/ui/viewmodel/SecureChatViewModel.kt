@@ -772,6 +772,9 @@ class SecureChatViewModel(
         viewModelScope.launch {
             repository.setDisappearingMessages(conversationId, durationSeconds)
                 .onSuccess {
+                    if (durationSeconds == 0L) {
+                        clearChatHistory(conversationId)
+                    }
                     val label = when (durationSeconds) {
                         0L -> "Disappearing messages off"
                         120L -> "Messages disappear 2 min after seen"
