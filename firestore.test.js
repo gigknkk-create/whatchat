@@ -259,6 +259,35 @@ test("Conversations, Messages & Attachments: participant-only access, action-bas
     })
   );
 
+  // Conversation with valid disappearingSeconds creates and updates successfully
+  await assertSucceeds(
+    alice.collection("conversations").doc("alice_bob_disappearing").set({
+      participantUids: [ALICE_UID, BOB_UID],
+      createdBy: ALICE_UID,
+      lastMessageKind: "NONE",
+      disappearingSeconds: 86400,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertSucceeds(
+    bob.collection("conversations").doc("alice_bob_disappearing").update({
+      disappearingSeconds: 604800,
+      updatedAt: pastDate(500),
+    })
+  );
+  // Conversation with invalid disappearingSeconds (< 0 or > 315360000) fails
+  await assertFails(
+    alice.collection("conversations").doc("alice_bob_invalid_disp").set({
+      participantUids: [ALICE_UID, BOB_UID],
+      createdBy: ALICE_UID,
+      lastMessageKind: "NONE",
+      disappearingSeconds: -1,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
   // Scoped conversation list query matches Kotlin repository
   await assertSucceeds(
     alice.collection("conversations").where("participantUids", "array-contains", ALICE_UID).get()
@@ -530,7 +559,24 @@ test("Owner subcollections and Reports enforce strict isolation", async () => {
       hidden: false,
       unreadCount: 0,
       clearedAtMillis: 0,
+      disappearingSeconds: 86400,
       updatedAt: ts,
+    })
+  );
+
+  // Preference update with valid disappearingSeconds succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("chat_prefs").doc(CONV_ID).update({
+      disappearingSeconds: 604800,
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Preference update with invalid disappearingSeconds (< 0) fails
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("chat_prefs").doc(CONV_ID).update({
+      disappearingSeconds: -1,
+      updatedAt: pastDate(500),
     })
   );
 
