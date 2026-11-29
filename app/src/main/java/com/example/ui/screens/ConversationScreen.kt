@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -65,6 +68,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RecordVoiceOver
@@ -92,9 +96,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -124,6 +130,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -184,6 +191,7 @@ fun ConversationScreen(
     onTypingChanged: (Boolean) -> Unit,
     onSendImage: (Uri) -> Unit,
     onSendDocument: (Uri) -> Unit,
+    onSendVoiceNote: (com.example.data.PreparedMedia) -> Unit = {},
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
     onDownloadAttachment: (AttachmentMeta) -> Unit,
@@ -348,6 +356,7 @@ fun ConversationScreen(
             },
             onTypingChanged = onTypingChanged,
             onSendMessage = onSendMessage,
+            onSendVoiceNote = onSendVoiceNote,
             onEditMessage = onEditMessage
         )
     }
@@ -732,16 +741,6 @@ private fun ChatHeader(
                     )
                     if (!isSelfNotes) {
                         DropdownMenuItem(
-                            text = { Text("Resync encryption keys") },
-                            leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = MaterialTheme.colorScheme.primary) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onResyncSecurity()
-                            }
-                        )
-                    }
-                    if (!isSelfNotes) {
-                        DropdownMenuItem(
                             text = { Text(if (isBlocked) "Unblock" else "Block") },
                             leadingIcon = { Icon(Icons.Filled.Block, null) },
                             onClick = {
@@ -856,18 +855,6 @@ private fun MessageListPane(
     var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
     var stickToBottom by remember(conversationId) { mutableStateOf(true) }
 
-    LaunchedEffect(listState.firstVisibleItemIndex, disappearingSeconds) {
-        if (disappearingSeconds > 0L && listState.firstVisibleItemIndex > 0) {
-            val firstIdx = listState.firstVisibleItemIndex
-            for (i in 0 until minOf(firstIdx, filteredMessages.size)) {
-                val msg = filteredMessages[i]
-                if (!msg.deleted && msg.status == "READ") {
-                    onDeleteMessage(msg.id)
-                }
-            }
-        }
-    }
-
     LaunchedEffect(listState, conversationId) {
         snapshotFlow {
             val info = listState.layoutInfo
@@ -950,29 +937,33 @@ private fun MessageListPane(
                         item(key = "disappearing_banner") {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = Color(0xFF1E293B).copy(alpha = 0.85f),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                                    .padding(horizontal = 24.dp, vertical = 6.dp)
                                     .clickable(onClick = onOpenDisappearingDialog)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Timer,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.secondary,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                    Spacer(Modifier.width(6.dp))
+                                    val durationLabel = when (disappearingSeconds) {
+                                        120L -> "2 minutes"
+                                        86400L -> "24 hours"
+                                        604800L -> "7 days"
+                                        7776000L -> "90 days"
+                                        else -> "${disappearingSeconds / 60}m"
+                                    }
                                     Text(
-                                        text = when (disappearingSeconds) {
-                                            120L -> "Disappearing messages are ON. Messages delete 2 minutes after being seen or when scrolled off screen."
-                                            86400L -> "Disappearing messages are ON. Messages delete 24 hours after being seen."
-                                            else -> "Disappearing messages are ON. Messages delete ${disappearingSeconds / 60}m after being seen."
-                                        },
+                                        text = "⏱️ Disappearing messages are on. Messages vanish $durationLabel after being read.",
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1000,23 +991,6 @@ private fun MessageListPane(
                             onDownloadAttachment = onDownloadAttachment
                         )
                     }
-
-                    if (isPeerTyping) {
-                        item(key = "typing_indicator", contentType = "TYPING") {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Text(
-                                    text = "typing...",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontStyle = FontStyle.Italic,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -1036,11 +1010,79 @@ private fun IsolatedMessageComposer(
     onOpenQuickCamera: () -> Unit,
     onTypingChanged: (Boolean) -> Unit,
     onSendMessage: (String, DecryptedMessage?) -> Unit,
+    onSendVoiceNote: (com.example.data.PreparedMedia) -> Unit = {},
     onEditMessage: (DecryptedMessage, String) -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var messageText by remember(conversationId) { mutableStateOf("") }
     var showEmojiPicker by remember(conversationId) { mutableStateOf(false) }
     val hasSendableText by remember(conversationId) { derivedStateOf { messageText.isNotBlank() } }
+
+    var isRecordingVoice by remember(conversationId) { mutableStateOf(false) }
+    var recordingDurationSec by remember(conversationId) { mutableIntStateOf(0) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            val result = com.example.media.VoiceNoteManager.startRecording(context)
+            if (result.isSuccess) {
+                isRecordingVoice = true
+                recordingDurationSec = 0
+            }
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            recordingDurationSec = 0
+            while (isRecordingVoice) {
+                kotlinx.coroutines.delay(1000L)
+                recordingDurationSec++
+            }
+        }
+    }
+
+    DisposableEffect(conversationId) {
+        onDispose {
+            if (com.example.media.VoiceNoteManager.isRecording()) {
+                com.example.media.VoiceNoteManager.cancelRecording()
+            }
+        }
+    }
+
+    var isRecordingVoice by remember(conversationId) { mutableStateOf(false) }
+    var recordingDurationSec by remember(conversationId) { mutableIntStateOf(0) }
+
+    val audioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        if (isGranted) {
+            val result = com.example.media.VoiceNoteManager.startRecording(context)
+            if (result.isSuccess) {
+                isRecordingVoice = true
+                recordingDurationSec = 0
+            }
+        }
+    }
+
+    LaunchedEffect(isRecordingVoice) {
+        if (isRecordingVoice) {
+            recordingDurationSec = 0
+            while (isRecordingVoice) {
+                kotlinx.coroutines.delay(1000L)
+                recordingDurationSec++
+            }
+        }
+    }
+
+    DisposableEffect(conversationId) {
+        onDispose {
+            if (com.example.media.VoiceNoteManager.isRecording()) {
+                com.example.media.VoiceNoteManager.cancelRecording()
+            }
+        }
+    }
 
     LaunchedEffect(editTarget?.id, editSeedVersion) {
         if (editTarget != null) {
@@ -1138,92 +1180,130 @@ private fun IsolatedMessageComposer(
                             .padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        IconButton(
-                            onClick = { showEmojiPicker = !showEmojiPicker },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("emoji_toggle_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.SentimentSatisfied,
-                                contentDescription = "Emoji",
-                                tint = if (showEmojiPicker) MaterialTheme.colorScheme.primary else iconTint,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        BasicTextField(
-                            value = messageText,
-                            onValueChange = { next ->
-                                val wasBlank = messageText.isBlank()
-                                val nowBlank = next.isBlank()
-                                messageText = next
-                                if (!nowBlank || !wasBlank) {
-                                    onTypingChanged(!nowBlank)
-                                }
-                            },
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 16.5.sp,
-                                color = Color(0xFFE9EDEF),
-                                lineHeight = 22.sp
-                            ),
-                            keyboardOptions = KeyboardOptions(
-                                capitalization = KeyboardCapitalization.Sentences,
-                                autoCorrectEnabled = true
-                            ),
-                            cursorBrush = SolidColor(Color(0xFF21C063)),
-                            maxLines = 6,
-                            modifier = Modifier
-                                .weight(1f)
-                                .align(Alignment.CenterVertically)
-                                .padding(horizontal = 4.dp, vertical = 8.dp)
-                                .testTag("message_input_field"),
-                            decorationBox = { innerTextField ->
-                                Box(contentAlignment = Alignment.CenterStart) {
-                                    if (messageText.isEmpty()) {
-                                        Text(
-                                            text = stringResource(R.string.message_input_hint),
-                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                fontSize = 16.5.sp,
-                                                color = iconTint,
-                                                lineHeight = 22.sp
-                                            )
-                                        )
-                                    }
-                                    innerTextField()
+                        if (isRecordingVoice) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Red)
+                                )
+                                Text(
+                                    text = String.format(java.util.Locale.US, "%02d:%02d", recordingDurationSec / 60, recordingDurationSec % 60),
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(Modifier.weight(1f))
+                                IconButton(
+                                    onClick = {
+                                        com.example.media.VoiceNoteManager.cancelRecording()
+                                        isRecordingVoice = false
+                                        recordingDurationSec = 0
+                                    },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = "Cancel Voice Note",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
                             }
-                        )
-
-                        IconButton(
-                            onClick = onOpenAttachmentSheet,
-                            modifier = Modifier
-                                .size(38.dp)
-                                .testTag("attach_media_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.AttachFile,
-                                contentDescription = "Attach",
-                                tint = iconTint,
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .rotate(45f)
-                            )
-                        }
-
-                        AnimatedVisibility(visible = !hasSendableText) {
+                        } else {
                             IconButton(
-                                onClick = onOpenQuickCamera,
+                                onClick = { showEmojiPicker = !showEmojiPicker },
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("quick_camera_button")
+                                    .size(40.dp)
+                                    .testTag("emoji_toggle_button")
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.PhotoCamera,
-                                    contentDescription = "Photo",
-                                    tint = iconTint,
-                                    modifier = Modifier.size(22.dp)
+                                    imageVector = Icons.Outlined.SentimentSatisfied,
+                                    contentDescription = "Emoji",
+                                    tint = if (showEmojiPicker) MaterialTheme.colorScheme.primary else iconTint,
+                                    modifier = Modifier.size(24.dp)
                                 )
+                            }
+
+                            BasicTextField(
+                                value = messageText,
+                                onValueChange = { next ->
+                                    val wasBlank = messageText.isBlank()
+                                    val nowBlank = next.isBlank()
+                                    messageText = next
+                                    if (!nowBlank || !wasBlank) {
+                                        onTypingChanged(!nowBlank)
+                                    }
+                                },
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 16.5.sp,
+                                    color = Color(0xFFE9EDEF),
+                                    lineHeight = 22.sp
+                                ),
+                                keyboardOptions = KeyboardOptions(
+                                    capitalization = KeyboardCapitalization.Sentences,
+                                    autoCorrectEnabled = true
+                                ),
+                                cursorBrush = SolidColor(Color(0xFF21C063)),
+                                maxLines = 6,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .align(Alignment.CenterVertically)
+                                    .padding(horizontal = 4.dp, vertical = 8.dp)
+                                    .testTag("message_input_field"),
+                                decorationBox = { innerTextField ->
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (messageText.isEmpty()) {
+                                            Text(
+                                                text = stringResource(R.string.message_input_hint),
+                                                style = MaterialTheme.typography.bodyLarge.copy(
+                                                    fontSize = 16.5.sp,
+                                                    color = iconTint,
+                                                    lineHeight = 22.sp
+                                                )
+                                            )
+                                        }
+                                        innerTextField()
+                                    }
+                                }
+                            )
+
+                            IconButton(
+                                onClick = onOpenAttachmentSheet,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .testTag("attach_media_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AttachFile,
+                                    contentDescription = "Attach",
+                                    tint = iconTint,
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .rotate(45f)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = !hasSendableText) {
+                                IconButton(
+                                    onClick = onOpenQuickCamera,
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .testTag("quick_camera_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoCamera,
+                                        contentDescription = "Photo",
+                                        tint = iconTint,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1236,7 +1316,14 @@ private fun IsolatedMessageComposer(
                     modifier = Modifier
                         .size(48.dp)
                         .clickable {
-                            if (hasSendableText) {
+                            if (isRecordingVoice) {
+                                val result = com.example.media.VoiceNoteManager.stopRecording()
+                                isRecordingVoice = false
+                                recordingDurationSec = 0
+                                if (result.isSuccess) {
+                                    onSendVoiceNote(result.getOrThrow())
+                                }
+                            } else if (hasSendableText) {
                                 val textToSend = messageText
                                 val editing = editTarget
                                 val replying = replyTarget
@@ -1250,15 +1337,27 @@ private fun IsolatedMessageComposer(
                                     onSendMessage(textToSend, replying)
                                 }
                             } else {
-                                onSendMessage("🎤 Voice Note (0:14)", null)
+                                val hasAudioPerm = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.RECORD_AUDIO
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasAudioPerm) {
+                                    val result = com.example.media.VoiceNoteManager.startRecording(context)
+                                    if (result.isSuccess) {
+                                        isRecordingVoice = true
+                                        recordingDurationSec = 0
+                                    }
+                                } else {
+                                    audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
                             }
                         }
                         .testTag("send_message_button")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = if (hasSendableText) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
-                            contentDescription = if (hasSendableText) "Send" else "Record Voice Note",
+                            imageVector = if (isRecordingVoice || hasSendableText) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
+                            contentDescription = if (isRecordingVoice || hasSendableText) "Send" else "Record Voice Note",
                             tint = fabIconTint,
                             modifier = Modifier.size(22.dp)
                         )
@@ -1338,7 +1437,7 @@ private fun MessageBubbleItem(
 
     LaunchedEffect(message.attachment?.attachmentId) {
         val att = message.attachment
-        if (att != null && att.mimeType.startsWith("image/") && decryptedBytes == null) {
+        if (att != null && (att.mimeType.startsWith("image/") || message.messageKind == "AUDIO") && decryptedBytes == null) {
             onLoadAttachment(att)
         }
     }
@@ -1559,7 +1658,19 @@ private fun MessageBubbleItem(
                 }
 
                 if (message.messageKind == "AUDIO" && !message.deleted) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
                     var isPlaying by remember { mutableStateOf(false) }
+                    var playProgress by remember { mutableFloatStateOf(0f) }
+                    var playTimeText by remember { mutableStateOf("0:00") }
+
+                    DisposableEffect(message.id) {
+                        onDispose {
+                            if (com.example.media.VoiceNoteManager.isPlayingAudio(message.id)) {
+                                com.example.media.VoiceNoteManager.stopPlayback()
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1572,7 +1683,32 @@ private fun MessageBubbleItem(
                             color = if (isMine) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
                             modifier = Modifier
                                 .size(36.dp)
-                                .clickable { isPlaying = !isPlaying }
+                                .clickable {
+                                    val audioId = message.attachment?.attachmentId ?: message.id
+                                    if (isPlaying) {
+                                        com.example.media.VoiceNoteManager.pauseVoiceNote()
+                                        isPlaying = false
+                                    } else {
+                                        com.example.media.VoiceNoteManager.playVoiceNote(
+                                            context = context,
+                                            audioId = audioId,
+                                            audioBytes = decryptedBytes,
+                                            onProgress = { progress, curSec, _ ->
+                                                isPlaying = true
+                                                playProgress = progress
+                                                playTimeText = String.format(java.util.Locale.US, "%d:%02d", curSec / 60, curSec % 60)
+                                            },
+                                            onCompletion = {
+                                                isPlaying = false
+                                                playProgress = 0f
+                                                playTimeText = "0:00"
+                                            }
+                                        )
+                                        if (decryptedBytes == null && message.attachment != null) {
+                                            onLoadAttachment(message.attachment)
+                                        }
+                                    }
+                                }
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
@@ -1589,18 +1725,20 @@ private fun MessageBubbleItem(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            listOf(6, 12, 18, 10, 16, 22, 14, 8, 16, 20, 12, 18, 14, 8, 12, 6).forEach { heightDp ->
+                            val barHeights = listOf(6, 12, 18, 10, 16, 22, 14, 8, 16, 20, 12, 18, 14, 8, 12, 6)
+                            barHeights.forEachIndexed { idx, heightDp ->
+                                val active = (idx.toFloat() / barHeights.size.toFloat()) <= playProgress
                                 Box(
                                     modifier = Modifier
                                         .width(3.dp)
                                         .height(heightDp.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(if (isPlaying) MaterialTheme.colorScheme.primary else secondaryTextColor)
+                                        .background(if (active) MaterialTheme.colorScheme.primary else secondaryTextColor)
                                 )
                             }
                         }
                         Text(
-                            text = "0:14",
+                            text = playTimeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = secondaryTextColor
                         )
@@ -1608,22 +1746,23 @@ private fun MessageBubbleItem(
                 }
 
                 if (message.text.isNotBlank() && (att == null || message.messageKind != "FILE" || message.text != att.fileName)) {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontStyle = if (message.deleted) FontStyle.Italic else FontStyle.Normal,
-                        color = textColor
-                    )
+                    if (message.decryptedSuccessfully && !message.text.contains("incompatible", ignoreCase = true)) {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontStyle = if (message.deleted) FontStyle.Italic else FontStyle.Normal,
+                            color = textColor
+                        )
+                    }
                 }
 
-                if (!message.decryptedSuccessfully || message.text.contains("mismatch", ignoreCase = true) || message.text.contains("Unable to decrypt", ignoreCase = true)) {
+                if (!message.decryptedSuccessfully || message.text.contains("incompatible", ignoreCase = true) || message.text.contains("Unable to decrypt", ignoreCase = true)) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .clickable { onResyncSecurity() }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1631,15 +1770,15 @@ private fun MessageBubbleItem(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Resync",
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                imageVector = Icons.Filled.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Keys out of sync · Tap to Resync Security",
+                                text = "🔒 Message incompatible. Update WhatChat to view.",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }

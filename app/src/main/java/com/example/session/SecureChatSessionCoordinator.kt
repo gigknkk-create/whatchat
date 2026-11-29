@@ -1,6 +1,7 @@
 package com.example.session
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
@@ -340,6 +341,7 @@ class SecureChatSessionCoordinator(
         _visibleConversationId.value = conversationId
         if (conversationId != null) {
             notificationHelper.cancelConversationNotification(conversationId)
+            markConversationAsReadInMemory(conversationId)
         }
     }
 
@@ -821,22 +823,27 @@ class SecureChatSessionCoordinator(
      * Called when FCM data message type="new_message" arrives.
      * Does a targeted server-pull for just this conversation (fast path).
      */
-    fun onFcmMessageArrived(conversationId: String) {
+    fun onFcmMessageArrived(conversationId: String, senderUid: String = "", senderName: String = "") {
         val uid = auth.currentUser?.uid ?: return
         scope.launch(Dispatchers.IO) {
             runWithShortWakeLock("FCM_msg") {
                 ensureListeningForCurrentUser()
                 if (conversationId.isNotBlank()) {
-                    // Force-check this specific conversation from server
-                    val convResult = repository.getConversationsOnce(uid)
-                    val conv = convResult.getOrNull()?.firstOrNull { it.id == conversationId }
-                    if (conv != null) {
-                        val peerUid = conv.participantUids.firstOrNull { it != uid } ?: return@runWithShortWakeLock
-                        val latestTs = conv.lastMessageAt?.toDate()?.time ?: System.currentTimeMillis()
-                        syncUnreadMessagesForConversation(uid, conversationId, peerUid, latestTs, forceCheck = true)
+                    if (senderUid.isNotBlank() && senderUid != uid) {
+                        // Ultra fast path: bypass getConversationsOnce() roundtrip
+                        syncUnreadMessagesForConversation(uid, conversationId, senderUid, System.currentTimeMillis(), forceCheck = true)
                     } else {
-                        // Conversation not loaded yet — do full sync
-                        syncPendingNotificationsOnce()
+                        // Force-check this specific conversation from server
+                        val convResult = repository.getConversationsOnce(uid)
+                        val conv = convResult.getOrNull()?.firstOrNull { it.id == conversationId }
+                        if (conv != null) {
+                            val peerUid = conv.participantUids.firstOrNull { it != uid } ?: return@runWithShortWakeLock
+                            val latestTs = conv.lastMessageAt?.toDate()?.time ?: System.currentTimeMillis()
+                            syncUnreadMessagesForConversation(uid, conversationId, peerUid, latestTs, forceCheck = true)
+                        } else {
+                            // Conversation not loaded yet — do full sync
+                            syncPendingNotificationsOnce()
+                        }
                     }
                 } else {
                     syncPendingNotificationsOnce()
@@ -1090,7 +1097,18 @@ class SecureChatSessionCoordinator(
                 return
             }
 
-            if (isInstantCall && isTrustedCaller && hasAudioPerm) {
+            if (isInstantCall) {
+                val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                val isDeviceLocked = km?.isKeyguardLocked == true || km?.isDeviceLocked == true
+
+                if (isDeviceLocked || !isTrustedCaller || !hasAudioPerm) {
+                    Log.i(TAG, "Instant Voice declined without fallback: locked=$isDeviceLocked trusted=$isTrustedCaller perm=$hasAudioPerm")
+                    scope.launch {
+                        repository.finishCallSession(ringingIncoming.id, "DECLINED", 0L)
+                    }
+                    return
+                }
+
                 _incomingCall.value = null
                 if (autoAcceptedCallIds.add(ringingIncoming.id) && _activeCall.value == null) {
                     callTonePlayer.playInstantDropInChime()
@@ -1117,6 +1135,7 @@ class SecureChatSessionCoordinator(
                         }
                     }
                 }
+                return
             } else if (!autoAcceptedCallIds.contains(ringingIncoming.id)) {
                 activeIncomingRingingCallIds.add(ringingIncoming.id)
                 _incomingCall.value = CallHistoryItem(
@@ -1154,7 +1173,11 @@ class SecureChatSessionCoordinator(
                     cleanupActiveCallResources()
                     _activeCall.value = null
                     if (remote.status == "DECLINED") {
-                        emitSnackbar("Call declined")
+                        if (remote.callType == "INSTANT_AUDIO") {
+                            emitSnackbar("Phone is locked")
+                        } else {
+                            emitSnackbar("Call declined")
+                        }
                     }
                 } else if (remote.status != currentActive.call.status) {
                     if (remote.status == "ACTIVE") {
@@ -1735,7 +1758,11 @@ class SecureChatSessionCoordinator(
                         cleanupActiveCallResources()
                         _activeCall.value = null
                         if (remote.status == "DECLINED") {
-                            emitSnackbar("Call declined")
+                            if (remote.callType == "INSTANT_AUDIO") {
+                                emitSnackbar("Phone is locked")
+                            } else {
+                                emitSnackbar("Call declined")
+                            }
                         }
                     } else {
                         _activeCall.update { current ->

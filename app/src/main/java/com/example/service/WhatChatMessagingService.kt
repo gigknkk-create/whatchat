@@ -52,11 +52,12 @@ class WhatChatMessagingService : FirebaseMessagingService() {
         val type = remoteMessage.data["type"] ?: return
         val conversationId = remoteMessage.data["conversationId"].orEmpty()
         val senderUid = remoteMessage.data["senderUid"].orEmpty()
+        val senderName = remoteMessage.data["senderName"].orEmpty()
         val callId = remoteMessage.data["callId"].orEmpty()
         val callType = remoteMessage.data["callType"].orEmpty()
         val isVideo = callType.equals("VIDEO", ignoreCase = true)
 
-        Log.d(TAG, "FCM received: type=$type convId=$conversationId sender=$senderUid")
+        Log.d(TAG, "FCM received: type=$type convId=$conversationId sender=$senderUid senderName=$senderName")
 
         val uid = Firebase.auth.currentUser?.uid
         if (uid == null) {
@@ -72,7 +73,7 @@ class WhatChatMessagingService : FirebaseMessagingService() {
             when (type) {
                 "new_message" -> {
                     // Let coordinator do a targeted server-pull for this conversation
-                    app.sessionCoordinator.onFcmMessageArrived(conversationId)
+                    app.sessionCoordinator.onFcmMessageArrived(conversationId, senderUid, senderName)
                 }
                 "incoming_call", "instant_call" -> {
                     // Coordinator will find the RINGING call and show call notification

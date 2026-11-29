@@ -155,7 +155,7 @@ service cloud.firestore {
       return isValidParticipantList(data.participantUids) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
              (!('lastMessageSenderUid' in data) || data.lastMessageSenderUid == null || (data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 128)) &&
-             data.lastMessageKind in ['NONE', 'TEXT', 'IMAGE', 'FILE', 'DELETED', 'CALL'] &&
+             data.lastMessageKind in ['NONE', 'TEXT', 'IMAGE', 'AUDIO', 'FILE', 'DELETED', 'CALL'] &&
              (!('lastMessageAt' in data) || data.lastMessageAt == null || isValidTimestamp(data.lastMessageAt)) &&
              (!('typingUid' in data) || data.typingUid == null || (data.typingUid is string && data.typingUid.size() <= 128)) &&
              (!('typingUpdatedAt' in data) || data.typingUpdatedAt == null || isValidTimestamp(data.typingUpdatedAt)) &&
@@ -179,11 +179,12 @@ service cloud.firestore {
              data.messageNumber is int && data.messageNumber >= 0 &&
              data.chainIndex is int && data.chainIndex >= 0 &&
              data.protocolVersion is int && data.protocolVersion == 1 &&
-             data.messageKind in ['TEXT', 'IMAGE', 'FILE', 'DELETED'] &&
+             data.messageKind in ['TEXT', 'IMAGE', 'AUDIO', 'FILE', 'DELETED'] &&
              data.status in ['SENT', 'DELIVERED', 'READ'] &&
              data.edited is bool &&
              data.deleted is bool &&
              (!('reaction' in data) || data.reaction == null || (data.reaction is string && data.reaction.size() <= 16)) &&
+             (!('readAt' in data) || data.readAt == null || isValidTimestamp(data.readAt)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -556,7 +557,7 @@ service cloud.firestore {
                            'ciphertext', 'iv', 'senderRatchetPubKey', 'senderIdentityPubKey',
                            'senderEphemeralPubKey', 'usedOneTimePreKeyId',
                            'messageNumber', 'chainIndex', 'protocolVersion', 'messageKind',
-                           'status', 'edited', 'deleted', 'reaction', 'createdAt', 'updatedAt'
+                           'status', 'edited', 'deleted', 'reaction', 'readAt', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidEncryptedMessage(incoming(), conversationId) &&
                          exists(/databases/$(database)/documents/conversations/$(conversationId));
@@ -580,7 +581,7 @@ service cloud.firestore {
                             ])) ||
                            // Action 2: Participant updates delivery/read status or emoji reaction
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'reaction', 'updatedAt'
+                             'status', 'reaction', 'readAt', 'updatedAt'
                            ])
                          );
 

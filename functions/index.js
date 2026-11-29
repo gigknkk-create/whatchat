@@ -46,6 +46,20 @@ async function getFcmToken(recipientUid) {
 }
 
 // ---------------------------------------------------------------------------
+// Helper: get display name for a user (for zero-latency notification rendering)
+// ---------------------------------------------------------------------------
+async function getUserDisplayName(uid) {
+  if (!uid) return "";
+  try {
+    const doc = await db().collection("public_profiles").doc(uid).get();
+    if (!doc.exists) return "";
+    return doc.data()?.displayName || doc.data()?.username || "";
+  } catch (err) {
+    return "";
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Helper: send FCM high-priority data message (WhatsApp-style)
 // ---------------------------------------------------------------------------
 async function sendFcmDataMessage(token, data) {
@@ -89,7 +103,10 @@ exports.onNewMessage = onDocumentCreated(
     const { conversationId, senderUid, recipientUid } = data;
     if (!recipientUid || !senderUid || senderUid === recipientUid) return;
 
-    const token = await getFcmToken(recipientUid);
+    const [token, senderName] = await Promise.all([
+      getFcmToken(recipientUid),
+      getUserDisplayName(senderUid)
+    ]);
     if (!token) {
       console.log(`No FCM token for recipient ${recipientUid} — skipping push`);
       return;
@@ -100,6 +117,7 @@ exports.onNewMessage = onDocumentCreated(
       conversationId: conversationId || event.params.convId,
       senderUid: senderUid,
       recipientUid: recipientUid,
+      senderName: senderName || "WhatChat Contact",
       msgId: event.params.msgId,
     });
   }
@@ -120,7 +138,10 @@ exports.onNewCall = onDocumentCreated(
     const { callerUid, calleeUid, callType, status } = data;
     if (!calleeUid || !callerUid || status !== "RINGING") return;
 
-    const token = await getFcmToken(calleeUid);
+    const [token, callerName] = await Promise.all([
+      getFcmToken(calleeUid),
+      getUserDisplayName(callerUid)
+    ]);
     if (!token) {
       console.log(`No FCM token for callee ${calleeUid} — skipping call push`);
       return;
@@ -132,6 +153,7 @@ exports.onNewCall = onDocumentCreated(
       conversationId: data.conversationId || "",
       callerUid: callerUid,
       calleeUid: calleeUid,
+      callerName: callerName || "WhatChat Caller",
       callType: callType || "AUDIO",
     });
   }

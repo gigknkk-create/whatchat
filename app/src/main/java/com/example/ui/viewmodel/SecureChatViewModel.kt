@@ -365,6 +365,7 @@ class SecureChatViewModel(
             ?.firstOrNull { it.conversation.id == conversationId }
             ?.conversation?.participantUids?.firstOrNull { it != currentUserId }
 
+        coordinator.markConversationAsReadInMemory(conversationId)
         viewModelScope.launch(Dispatchers.IO) {
             // Let the 240ms slide-in transition finish uninterrupted before background Firestore writes
             delay(260L)
@@ -454,7 +455,7 @@ class SecureChatViewModel(
                             reaction = enc.reaction?.takeIf { it.isNotEmpty() },
                             messageNumber = enc.messageNumber,
                             chainIndex = enc.chainIndex,
-                            decryptedSuccessfully = ok && !payload.text.startsWith("🔒 Encrypted message") && !payload.text.startsWith("Unable to decrypt"),
+                            decryptedSuccessfully = ok && !payload.text.startsWith("🔒") && !payload.text.startsWith("Unable to decrypt"),
                             readAtMillis = readAtMs,
                             timestampMillis = ts
                         ).also { item ->
@@ -555,8 +556,10 @@ class SecureChatViewModel(
                         val expired = state.data.filter { msg ->
                             !msg.deleted && msg.status == "READ" && msg.readAtMillis != null && (now - msg.readAtMillis) >= ttlMs
                         }
-                        expired.forEach { exp ->
-                            repository.deleteEncryptedMessage(activeConvId, exp.id)
+                        if (expired.isNotEmpty()) {
+                            val remaining = state.data.filter { it !in expired }
+                            _activeMessages.value = UiState.Success(remaining)
+                            coordinator.localCache?.saveMessages(currentUserId, activeConvId, remaining)
                         }
                     }
                 }
@@ -888,6 +891,28 @@ class SecureChatViewModel(
             val payload = MessagePayload(text = prepared.fileName, attachment = meta)
             repository.sendEncryptedMessage(conversationId, peerUid, payload, "FILE")
                 .onFailure { showSnackbar(it.message ?: "Failed to send encrypted file") }
+            _uploadProgress.value = null
+        }
+    }
+
+    fun sendVoiceNote(context: Context, conversationId: String, peerUid: String, prepared: com.example.data.PreparedMedia) {
+        viewModelScope.launch {
+            _uploadProgress.value = 0.1f
+            val meta = repository.uploadEncryptedAttachment(conversationId, peerUid, prepared) { p ->
+                _uploadProgress.value = p
+            }.getOrElse {
+                _uploadProgress.value = null
+                showSnackbar(it.message ?: "Voice note upload failed")
+                return@launch
+            }
+            _decryptedMediaCache.update { it + (meta.attachmentId to prepared.bytes) }
+            runCatching {
+                val localFile = com.example.media.VoiceNoteManager.getLocalVoiceFile(context, meta.attachmentId)
+                java.io.FileOutputStream(localFile).use { it.write(prepared.bytes) }
+            }
+            val payload = MessagePayload(text = "🎤 Voice Note", attachment = meta)
+            repository.sendEncryptedMessage(conversationId, peerUid, payload, "AUDIO")
+                .onFailure { showSnackbar(it.message ?: "Failed to send voice note") }
             _uploadProgress.value = null
         }
     }

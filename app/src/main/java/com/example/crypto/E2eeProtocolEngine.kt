@@ -372,7 +372,7 @@ class E2eeProtocolEngine(
         // Replay protection check
         val nonceId = "${message.senderRatchetPubKey.takeLast(24)}#${message.messageNumber}"
         if (session.processedNonces.contains(nonceId)) {
-            return MessagePayload(text = "🔒 Encrypted message (Already processed in previous session)")
+            throw SecurityException("Replay attack detected: duplicate message nonce $nonceId")
         }
 
         var workingSession = copySession(session)
@@ -401,10 +401,10 @@ class E2eeProtocolEngine(
                     recovered
                 } catch (healingError: Exception) {
                     Log.w("E2eeEngine", "Self-healing recovery also failed for msg ${message.id}: ${healingError.message}")
-                    return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+                    return MessagePayload(text = "🔒 Message incompatible. Update WhatChat to view.")
                 }
             } else {
-                return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+                return MessagePayload(text = "🔒 Message incompatible. Update WhatChat to view.")
             }
         }
 
@@ -890,7 +890,7 @@ class E2eeProtocolEngine(
         ciphertextDigest: String,
         payload: MessagePayload
     ) {
-        if (payload.text.startsWith("🔒 Encrypted message") || payload.text.startsWith("Unable to decrypt")) {
+        if (payload.text.startsWith("🔒") || payload.text.startsWith("Unable to decrypt")) {
             return
         }
         val memMap = plaintextMemoryCache.getOrPut(myUid) { HashMap() }

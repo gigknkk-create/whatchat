@@ -687,6 +687,9 @@ private fun AuthenticatedSecureChatHost(
                                                 onSendDocument = { uri ->
                                                     viewModel.sendEncryptedDocument(context, selectedConversation.conversation.id, peerUid, uri)
                                                 },
+                                                onSendVoiceNote = { prepared ->
+                                                    viewModel.sendVoiceNote(context, selectedConversation.conversation.id, peerUid, prepared)
+                                                },
                                                 onLoadAttachment = { att ->
                                                     viewModel.loadEncryptedAttachment(selectedConversation.conversation.id, att)
                                                 },
@@ -818,6 +821,9 @@ private fun AuthenticatedSecureChatHost(
                                             },
                                             onSendDocument = { uri ->
                                                 viewModel.sendEncryptedDocument(context, targetConv.conversation.id, peerUid, uri)
+                                            },
+                                            onSendVoiceNote = { prepared ->
+                                                viewModel.sendVoiceNote(context, targetConv.conversation.id, peerUid, prepared)
                                             },
                                             onLoadAttachment = { att ->
                                                 viewModel.loadEncryptedAttachment(targetConv.conversation.id, att)
