@@ -1051,39 +1051,6 @@ private fun IsolatedMessageComposer(
         }
     }
 
-    var isRecordingVoice by remember(conversationId) { mutableStateOf(false) }
-    var recordingDurationSec by remember(conversationId) { mutableIntStateOf(0) }
-
-    val audioPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            val result = com.example.media.VoiceNoteManager.startRecording(context)
-            if (result.isSuccess) {
-                isRecordingVoice = true
-                recordingDurationSec = 0
-            }
-        }
-    }
-
-    LaunchedEffect(isRecordingVoice) {
-        if (isRecordingVoice) {
-            recordingDurationSec = 0
-            while (isRecordingVoice) {
-                kotlinx.coroutines.delay(1000L)
-                recordingDurationSec++
-            }
-        }
-    }
-
-    DisposableEffect(conversationId) {
-        onDispose {
-            if (com.example.media.VoiceNoteManager.isRecording()) {
-                com.example.media.VoiceNoteManager.cancelRecording()
-            }
-        }
-    }
-
     LaunchedEffect(editTarget?.id, editSeedVersion) {
         if (editTarget != null) {
             messageText = editTarget.text
