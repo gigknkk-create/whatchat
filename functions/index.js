@@ -138,25 +138,7 @@ exports.onNewCall = onDocumentCreated(
 );
 
 // ---------------------------------------------------------------------------
-// Trigger 3: Call status changed to MISSED → notify callee (missed call badge)
-// ---------------------------------------------------------------------------
-exports.onCallMissed = onDocumentCreated(
-  // We use onCreate and check status=MISSED because caller may set it immediately
-  // (instant calls that go unanswered within ring window)
-  // For updates we'd need onDocumentUpdated; here we cover the MISSED write path.
-  {
-    document: "calls/{callId}",
-    database: DATABASE_ID,
-  },
-  async (event) => {
-    // onNewCall above handles RINGING; this is a no-op duplicate guard.
-    // Real "missed" notification is sent after ring timeout by the caller app itself.
-    // onCallStatusUpdated below handles the status update to MISSED.
-  }
-);
-
-// ---------------------------------------------------------------------------
-// Trigger 4: Call status updated to MISSED → notify callee
+// Trigger 3: Call status updated to MISSED → notify callee
 // ---------------------------------------------------------------------------
 const { onDocumentUpdated } = require("firebase-functions/v2/firestore");
 
