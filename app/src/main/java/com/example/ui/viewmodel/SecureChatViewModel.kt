@@ -1065,10 +1065,15 @@ class SecureChatViewModel(
 
     fun resyncChatSecurity(conversationId: String, peerUid: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            incrementalCache.clear()
             showSnackbar("Resynchronizing encryption keys...")
             val result = repository.resyncChatSecurity(conversationId, peerUid)
             if (result.isSuccess) {
+                coordinator.localCache?.saveMessages(currentUserId, conversationId, emptyList())
+                withContext(Dispatchers.Main) {
+                    if (_selectedConversationId.value == conversationId) {
+                        openConversation(conversationId)
+                    }
+                }
                 showSnackbar("Chat security keys successfully resynchronized!")
             } else {
                 showSnackbar("Failed to resync: ${result.exceptionOrNull()?.message ?: "Unknown error"}")
