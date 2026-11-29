@@ -21,6 +21,8 @@ class VaultJsonObject(raw: String? = null) {
         return this
     }
 
+    fun has(key: String): Boolean = map.containsKey(key)
+
     fun remove(key: String): Any? = map.remove(key)
 
     fun keys(): Iterator<String> = map.keys.toList().iterator()
