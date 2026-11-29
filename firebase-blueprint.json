@@ -15,6 +15,7 @@
         "messagePreviewEnabled": { "type": "boolean" },
         "callNotificationsEnabled": { "type": "boolean" },
         "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "fcmToken": { "type": "string", "description": "FCM device registration token for background push wakeups." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },

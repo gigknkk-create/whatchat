@@ -25,6 +25,7 @@ data class UserPrivate(
     val messagePreviewEnabled: Boolean = false,
     val callNotificationsEnabled: Boolean = true,
     val themeMode: String = "SYSTEM",
+    val fcmToken: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

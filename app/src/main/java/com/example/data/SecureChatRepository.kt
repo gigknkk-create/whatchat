@@ -65,6 +65,53 @@ class SecureChatRepository(
         runCatching { db.enableNetwork().await() }
     }
 
+    // -------------------------------------------------------------------------
+    // FCM Token Management (WhatsApp-style wakeup infrastructure)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Saves the device's FCM registration token to Firestore so Cloud Functions can
+     * send high-priority data messages to wake this device even when the app is killed.
+     * Uses merge=true so only the token field is updated (all other user fields preserved).
+     * Firestore path: users/{uid}  field: fcmToken
+     */
+    suspend fun saveFcmToken(uid: String, token: String): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            if (token.isBlank() || uid.isBlank()) return Result.success(Unit)
+            db.collection("users").document(uid)
+                .update(mapOf("fcmToken" to token, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Fallback: if the user doc doesn't exist yet (race on first login), ignore quietly
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Clears the FCM token from Firestore on logout so stale tokens don't trigger
+     * notifications for the wrong (signed-out) user.
+     */
+    suspend fun clearFcmToken(uid: String): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            if (uid.isBlank()) return Result.success(Unit)
+            db.collection("users").document(uid)
+                .update(mapOf("fcmToken" to FieldValue.delete(), "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun requireUserId(): String =
         auth.currentUser?.uid
             ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")

@@ -143,4 +143,16 @@ class NotificationReliabilityTest {
         assertTrue(helper.sendTestNotification())
         assertTrue(nm.activeNotifications.any { it.id == SecureNotificationHelper.NOTIFICATION_ID_TEST })
     }
+
+    @Test
+    fun `WhatChatMessagingService is registered in manifest for FCM events`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pm = context.packageManager
+        val intent = Intent("com.google.firebase.MESSAGING_EVENT").setPackage(context.packageName)
+        val resolveInfos = pm.queryIntentServices(intent, 0)
+        assertTrue(
+            "WhatChatMessagingService must be registered for com.google.firebase.MESSAGING_EVENT",
+            resolveInfos.any { it.serviceInfo.name.contains("WhatChatMessagingService") }
+        )
+    }
 }

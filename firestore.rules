@@ -51,6 +51,7 @@ service cloud.firestore {
       return data.userId == userId &&
              isValidUsername(data.username) &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+             (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 4096)) &&
              data.readReceiptsEnabled is bool &&
              data.typingIndicatorsEnabled is bool &&
              data.lastSeenVisible is bool &&
@@ -251,7 +252,7 @@ service cloud.firestore {
                          'callNotificationsEnabled', 'themeMode', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'username', 'email', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
+                         'userId', 'username', 'email', 'fcmToken', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
                          'lastSeenVisible', 'notificationsEnabled', 'messagePreviewEnabled',
                          'callNotificationsEnabled', 'themeMode', 'createdAt', 'updatedAt'
                        ]) &&
@@ -263,7 +264,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'username', 'email', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
+                         'username', 'email', 'fcmToken', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
                          'lastSeenVisible', 'notificationsEnabled', 'messagePreviewEnabled',
                          'callNotificationsEnabled', 'themeMode', 'updatedAt'
                        ]);

@@ -37,6 +37,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -458,6 +459,7 @@ class SecureChatSessionCoordinator(
         cleanedStaleCallIds.clear()
         initialSyncedConvIds.clear()
 
+        val prevActiveUid = activeUserUid  // capture before reassignment for FCM token cleanup
         activeUserUid = uid
         _currentUserId.value = uid
 
@@ -478,6 +480,10 @@ class SecureChatSessionCoordinator(
             SecureBackgroundService.stop(appContext)
             CallForegroundService.stop(appContext)
             notificationHelper.clearAllMessageNotifications()
+            // Clear FCM token so stale token doesn't deliver notifications for signed-out user
+            if (!prevActiveUid.isNullOrBlank()) {
+                runCatching { repository.clearFcmToken(prevActiveUid) }
+            }
             return
         }
 
@@ -489,6 +495,18 @@ class SecureChatSessionCoordinator(
 
         if (_isAppInForeground.value) {
             SecureBackgroundService.start(appContext)
+        }
+
+        // Register this device's FCM token with Firestore so Cloud Functions can
+        // send high-priority push messages to wake this device (WhatsApp-style).
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                    scope.launch(Dispatchers.IO) {
+                        repository.saveFcmToken(uid, token)
+                    }
+                }
+            }
         }
 
         userSessionJob = scope.launch {
@@ -792,6 +810,76 @@ class SecureChatSessionCoordinator(
         if (auth.currentUser == null) return
         scope.launch(Dispatchers.IO) {
             syncPendingNotificationsOnce()
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // FCM Callbacks (called by WhatChatMessagingService on high-priority push)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Called when FCM data message type="new_message" arrives.
+     * Does a targeted server-pull for just this conversation (fast path).
+     */
+    fun onFcmMessageArrived(conversationId: String) {
+        val uid = auth.currentUser?.uid ?: return
+        scope.launch(Dispatchers.IO) {
+            runWithShortWakeLock("FCM_msg") {
+                ensureListeningForCurrentUser()
+                if (conversationId.isNotBlank()) {
+                    // Force-check this specific conversation from server
+                    val convResult = repository.getConversationsOnce(uid)
+                    val conv = convResult.getOrNull()?.firstOrNull { it.id == conversationId }
+                    if (conv != null) {
+                        val peerUid = conv.participantUids.firstOrNull { it != uid } ?: return@runWithShortWakeLock
+                        val latestTs = conv.lastMessageAt?.toDate()?.time ?: System.currentTimeMillis()
+                        syncUnreadMessagesForConversation(uid, conversationId, peerUid, latestTs, forceCheck = true)
+                    } else {
+                        // Conversation not loaded yet — do full sync
+                        syncPendingNotificationsOnce()
+                    }
+                } else {
+                    syncPendingNotificationsOnce()
+                }
+            }
+        }
+    }
+
+    /**
+     * Called when FCM data message type="incoming_call" / "instant_call" arrives.
+     * Triggers call notification for the specified call doc.
+     */
+    fun onFcmCallArrived(callId: String, conversationId: String) {
+        val uid = auth.currentUser?.uid ?: return
+        scope.launch(Dispatchers.IO) {
+            runWithShortWakeLock("FCM_call") {
+                ensureListeningForCurrentUser()
+                // The coordinator's existing call listeners will pick up the RINGING call.
+                // Trigger an immediate catchup to avoid any delay.
+                syncPendingNotificationsOnce()
+            }
+        }
+    }
+
+    /**
+     * Called when FCM data message type="missed_call" arrives.
+     * Shows a missed call notification even if the call doc is already MISSED status.
+     */
+    fun onFcmMissedCall(callId: String, conversationId: String, callerUid: String, isVideo: Boolean = false) {
+        val uid = auth.currentUser?.uid ?: return
+        scope.launch(Dispatchers.IO) {
+            runWithShortWakeLock("FCM_missed") {
+                val alreadyNotified = loadNotifiedCallIds(uid)
+                if (alreadyNotified.contains(callId)) return@runWithShortWakeLock
+                val peerName = resolvePeerDisplayName(callerUid)
+                notificationHelper.showMissedCallNotification(
+                    callId = callId,
+                    callerName = peerName,
+                    isVideo = isVideo
+                )
+                alreadyNotified.add(callId)
+                saveNotifiedCallIds(uid, alreadyNotified)
+            }
         }
     }
 
