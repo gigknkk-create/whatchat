@@ -227,6 +227,9 @@ class SecureChatSessionCoordinator(
                 scope.launch {
                     repository.refreshNetworkConnection()
                     val uid = activeUserUid ?: return@launch
+                    launch(Dispatchers.IO) {
+                        runCatching { repository.ensureLocalKeysPublished() }
+                    }
                     if (_activeCall.value == null && (_userPrivateState.value is UiState.Error || _rawConversations.value is UiState.Error)) {
                         restartSessionListeners(uid)
                     } else if (_isAppInForeground.value) {
@@ -248,6 +251,9 @@ class SecureChatSessionCoordinator(
                 scope.launch {
                     repository.refreshNetworkConnection()
                     val uid = activeUserUid ?: return@launch
+                    launch(Dispatchers.IO) {
+                        runCatching { repository.ensureLocalKeysPublished() }
+                    }
                     if (_activeCall.value == null && (_userPrivateState.value is UiState.Error || _rawConversations.value is UiState.Error)) {
                         restartSessionListeners(uid)
                     }
@@ -474,9 +480,13 @@ class SecureChatSessionCoordinator(
                 }
             }
 
-            launch {
-                _localIdentity.value = withContext(Dispatchers.IO) {
-                    runCatching { repository.e2ee.getOrCreateLocalIdentity(uid) }.getOrNull()
+            launch(Dispatchers.IO) {
+                val identity = runCatching { repository.e2ee.getOrCreateLocalIdentity(uid) }.getOrNull()
+                _localIdentity.value = identity
+                if (identity != null) {
+                    runCatching { repository.ensureLocalKeysPublished() }.onFailure { e ->
+                        Log.w(TAG, "Failed to publish public keys on session start: ${e.message}")
+                    }
                 }
             }
 

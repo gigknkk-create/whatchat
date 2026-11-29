@@ -261,7 +261,9 @@ class SecureChatRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 db.collection("public_keys").document(uid).set(keyBundleMap).await()
-            } else if (keyDoc.getString("identityPublicKey") != identity.identityPubKey) {
+                peerBundleCache.remove(uid)
+            } else if (keyDoc.getString("identityPublicKey") != identity.identityPubKey ||
+                keyDoc.getString("signedPreKeyPublic") != identity.signedPreKeyPub) {
                 db.collection("public_keys").document(uid).update(
                     mapOf(
                         "deviceId" to identity.deviceId,
@@ -274,6 +276,7 @@ class SecureChatRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+                peerBundleCache.remove(uid)
             }
             Result.success(identity)
         } catch (e: CancellationException) {
@@ -958,28 +961,36 @@ class SecureChatRepository(
         val path = "conversations/$conversationId/messages/$msgId"
         try {
             val myUid = requireUserId()
-            // Use warm in-memory peer bundle cache when available, or self-heal for personal saved notes
-            var peerBundle = getPublicKeyBundle(peerUid, allowCache = true).getOrNull()
+            val hasSession = e2ee.hasSession(myUid, conversationId)
+            // If we don't have an established session yet, always bypass cache to fetch freshest peer keys
+            var peerBundle = getPublicKeyBundle(peerUid, allowCache = hasSession).getOrNull()
             if (peerBundle == null && myUid == peerUid) {
                 ensureLocalKeysPublished()
+                peerBundle = getPublicKeyBundle(peerUid, allowCache = false).getOrNull()
+            }
+            if (peerBundle == null) {
+                // Try fresh fetch without cache
                 peerBundle = getPublicKeyBundle(peerUid, allowCache = false).getOrNull()
             }
             if (peerBundle == null) {
                 return@withContext Result.failure(IllegalStateException("Recipient has not initialized encryption keys yet."))
             }
 
-            // Only fetch & claim a One-Time PreKey when establishing a brand-new X3DH session
-            val needsInitialSession = myUid != peerUid && !e2ee.hasSession(myUid, conversationId)
-            val opk = if (needsInitialSession) claimOneTimePreKey(peerUid, myUid) else null
-            val envelope = e2ee.encryptOutgoingMessage(
-                myUid = myUid,
-                peerUid = peerUid,
-                conversationId = conversationId,
-                payload = payload,
-                peerBundle = peerBundle,
-                peerOneTimePreKeyId = opk?.first,
-                peerOneTimePreKeyPub = opk?.second
-            )
+            // Standard Signal 3-DH X3DH (No OPK dependency to avoid cross-device desynchronization)
+            val envelope = try {
+                e2ee.encryptOutgoingMessage(
+                    myUid = myUid,
+                    peerUid = peerUid,
+                    conversationId = conversationId,
+                    payload = payload,
+                    peerBundle = peerBundle,
+                    peerOneTimePreKeyId = null,
+                    peerOneTimePreKeyPub = null
+                )
+            } catch (e: Exception) {
+                peerBundleCache.remove(peerUid)
+                throw e
+            }
 
             // Cache our own plaintext locally inside Android Keystore vault before uploading ciphertext
             e2ee.cacheOwnSentMessage(myUid, conversationId, msgId, envelope.ciphertextBase64, payload)

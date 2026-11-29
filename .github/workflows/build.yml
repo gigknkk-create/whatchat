@@ -57,10 +57,12 @@ jobs:
       - name: Copy & Rename Artifacts
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v1.0.11.apk
-          sha256sum build-output/whatchat-v1.0.11.apk > build-output/whatchat-v1.0.11.apk.sha256
-          cp app/build/outputs/bundle/release/app-release.aab build-output/whatchat-v1.0.11.aab
-          sha256sum build-output/whatchat-v1.0.11.aab > build-output/whatchat-v1.0.11.aab.sha256
+          cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v14.0.apk
+          cp app/build/outputs/apk/release/app-release.apk build-output/WhatChat-v14.0.apk
+          sha256sum build-output/whatchat-v14.0.apk > build-output/whatchat-v14.0.apk.sha256
+          sha256sum build-output/WhatChat-v14.0.apk > build-output/WhatChat-v14.0.apk.sha256
+          cp app/build/outputs/bundle/release/app-release.aab build-output/whatchat-v14.0.aab
+          sha256sum build-output/whatchat-v14.0.aab > build-output/whatchat-v14.0.aab.sha256
           echo "Built APK & AAB successfully:"
           ls -lh build-output/
 
@@ -74,30 +76,31 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.11
-          name: "WhatChat v1.0.11 — Reliable Unread Badges & WhatsApp MessagingStyle Notifications"
+          tag_name: v14.0
+          name: "WhatChat v14.0 — Self-Healing E2EE Encryption & Seamless Multi-Device Key Sync"
           body: |
-            ### WhatChat v1.0.11 — Reliable Unread Badges & WhatsApp MessagingStyle Notifications
+            ### WhatChat v14.0 (versionCode 14) — Self-Healing E2EE Encryption & Seamless Multi-Device Key Sync
 
-            #### What's New in v1.0.11:
-            - **Reliable Unread Message Badges:** Fixed unread count badge flickering and disappearance ("turant bhag jaa rha h"). Unread message counters on chat list items and the bottom navigation bar now persist accurately in local encrypted vault and Firestore, only clearing when the user actually enters the conversation.
-            - **WhatsApp & Telegram-Grade Background Notifications:** Upgraded notification engine to Android native `NotificationCompat.MessagingStyle` with conversation grouping, sender avatars, and multi-message thread stacking.
-            - **Direct Inline Reply (RemoteInput):** Reply to incoming messages directly from the notification shade without having to launch or switch into the app.
-            - **Instant "Mark as Read" Action:** Mark messages read with a single tap directly on the notification card, updating unread counters and sync states immediately.
-            - **WhatsApp Emerald Theme Integration & Badges:** Heads-up notifications use emerald accents and native notification number badges for total parity with WhatsApp and Telegram.
-            - **Google Play & Direct APK Dual-Route Compatibility:** App automatically detects installation source and routes Play Store installs to Google Play for zero signature mismatches, while serving verified in-app APK updates for sideloaded users.
-            - **Android App Bundle (.aab):** Release includes `whatchat-v1.0.11.aab` signed with the matching keystore for direct upload to Google Play Console Internal Testing track.
+            #### What's New in v14.0:
+            - **Eliminated Session Key Mismatch:** Resolved the "Unable to decrypt message (session key mismatch)" issue across phones.
+            - **Automatic Public Key Synchronization:** Every client device now ensures its Identity Key (`IK`) and Signed PreKey (`SPK`) are published to Firestore on sign-in, app launch, and network reconnects.
+            - **Self-Healing Double Ratchet Handshake:** If any message arrives that cannot be decrypted with an existing session, the cryptographic protocol engine extracts the sender's handshake ephemeral keys, verifies signatures, establishes a clean responder session, and decrypts the message seamlessly.
+            - **Peer Key Rotation Detection:** Senders automatically detect when a peer has reinstalled the app or generated new cryptographic keys, cleanly retiring stale ratchet sessions and initiating a fresh X3DH exchange without user intervention.
+            - **Standard 3-DH X3DH:** Upgraded to pure 3-DH X3DH to eliminate one-time prekey pool desynchronization across multi-device installs.
+            - **Dual-Format Artifacts:** Includes both `WhatChat-v14.0.apk` for direct download/sideloading and `whatchat-v14.0.aab` for Google Play Console upload.
 
             **SHA256 Checksums:**
             ```
-            APK: $(cat build-output/whatchat-v1.0.11.apk.sha256)
-            AAB: $(cat build-output/whatchat-v1.0.11.aab.sha256)
+            APK: $(cat build-output/whatchat-v14.0.apk.sha256)
+            AAB: $(cat build-output/whatchat-v14.0.aab.sha256)
             ```
           files: |
-            build-output/whatchat-v1.0.11.apk
-            build-output/whatchat-v1.0.11.apk.sha256
-            build-output/whatchat-v1.0.11.aab
-            build-output/whatchat-v1.0.11.aab.sha256
+            build-output/whatchat-v14.0.apk
+            build-output/WhatChat-v14.0.apk
+            build-output/whatchat-v14.0.apk.sha256
+            build-output/WhatChat-v14.0.apk.sha256
+            build-output/whatchat-v14.0.aab
+            build-output/whatchat-v14.0.aab.sha256
           draft: false
           prerelease: false
         env:

@@ -52,12 +52,21 @@
 
 ## Building & Installation
 
-### Option 1: Download Pre-built APK
-Download the latest APK from the [Releases](https://github.com/gigknkk-create/apps/releases/tag/whatchat-v1.0.0) page or the live showcase:
+### Option 1: Download Pre-built APK / AAB
+Download the latest APK or Android App Bundle (.aab) from the [Releases](https://github.com/gigknkk-create/apps/releases/tag/whatchat-v14.0) page or the live showcase:
 - **Live Showcase & Download:** [https://gigknkk-create.github.io/apps/?app=whatchat](https://gigknkk-create.github.io/apps/?app=whatchat)
+- **Direct APK (v14.0):** [WhatChat-v14.0.apk](https://github.com/gigknkk-create/apps/releases/download/whatchat-v14.0/WhatChat-v14.0.apk)
 
 ### Option 2: Build via GitHub Actions
-Push code to `main` or trigger the workflow manually in the **Actions** tab to compile the APK on GitHub's cloud runners.
+Push code to `main` or trigger the workflow manually in the **Actions** tab to compile the APK and AAB on GitHub's cloud runners.
+
+---
+
+## Release v14.0 Highlights
+- **Self-Healing Double Ratchet & X3DH:** Completely resolved session key mismatch across devices.
+- **Automatic Identity Key Publishing:** Client devices publish keys to Firestore on sign-in, startup, and reconnects.
+- **Pure 3-DH Cryptographic Handshake:** Eliminated one-time prekey desynchronization across multi-device installs.
+- **Peer Key Rotation Detection:** Cleanly retires stale sessions when a contact reinstalls or changes keys.
 
 ---
 

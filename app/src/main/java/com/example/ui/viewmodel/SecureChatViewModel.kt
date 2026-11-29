@@ -451,11 +451,13 @@ class SecureChatViewModel(
                             reaction = enc.reaction?.takeIf { it.isNotEmpty() },
                             messageNumber = enc.messageNumber,
                             chainIndex = enc.chainIndex,
-                            decryptedSuccessfully = ok,
+                            decryptedSuccessfully = ok && !payload.text.startsWith("🔒 Encrypted message") && !payload.text.startsWith("Unable to decrypt"),
                             readAtMillis = readAtMs,
                             timestampMillis = ts
                         ).also { item ->
-                            incrementalCache[enc.id] = sig to item
+                            if (item.decryptedSuccessfully) {
+                                incrementalCache[enc.id] = sig to item
+                            }
                         }
                     }
 

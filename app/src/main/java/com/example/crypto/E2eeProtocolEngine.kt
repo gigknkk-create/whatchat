@@ -96,6 +96,20 @@ class E2eeProtocolEngine(
         loadSession(myUid, conversationId) != null
     }
 
+    fun deleteSession(
+        myUid: String,
+        conversationId: String,
+        slotOverride: String? = null
+    ) = synchronized(engineLock) {
+        val slotId = slotOverride ?: conversationId
+        parsedSessionsCache[myUid]?.remove(slotId)
+        val all = getSessionsRoot(myUid)
+        if (all != null && all.has(slotId)) {
+            all.remove(slotId)
+            vault.writeJson(myUid, SESSIONS_KEY_NAME, all)
+        }
+    }
+
     fun flushVault() {
         vault.flush()
     }
@@ -224,14 +238,27 @@ class E2eeProtocolEngine(
             }
         }
 
-        val session = loadSession(myUid, conversationId) ?: establishInitiatorSession(
-            identity = identity,
-            conversationId = conversationId,
-            peerUid = peerUid,
-            peerBundle = peerBundle,
-            peerOneTimePreKeyId = peerOneTimePreKeyId,
-            peerOneTimePreKeyPub = peerOneTimePreKeyPub
-        )
+        var session = loadSession(myUid, conversationId)
+
+        // Peer Key Rotation Hygiene:
+        // If an existing session was negotiated with an older identity public key of the peer
+        // (e.g. peer reinstalled app or cleared app data), discard the stale session and re-establish.
+        if (session != null && session.peerIdentityPubKey != peerBundle.identityPublicKey) {
+            Log.i("E2eeEngine", "Peer identity key rotated for $peerUid; resetting session.")
+            deleteSession(myUid, conversationId)
+            session = null
+        }
+
+        if (session == null) {
+            session = establishInitiatorSession(
+                identity = identity,
+                conversationId = conversationId,
+                peerUid = peerUid,
+                peerBundle = peerBundle,
+                peerOneTimePreKeyId = peerOneTimePreKeyId,
+                peerOneTimePreKeyPub = peerOneTimePreKeyPub
+            )
+        }
 
         val (nextSendChain, messageKey) = CryptoPrimitives.kdfChainKey(
             CryptoPrimitives.decodeBase64(session.sendingChainKeyBase64)
@@ -312,6 +339,21 @@ class E2eeProtocolEngine(
             session = loadSession(myUid, sessionSlotId)
         }
 
+        // If peer rotated their identity key and provided handshake parameters, establish fresh responder session
+        if (session != null && !message.senderEphemeralPubKey.isNullOrBlank() && session.peerIdentityPubKey != message.senderIdentityPubKey) {
+            Log.i("E2eeEngine", "Peer identity key rotated in msg ${message.id}; establishing fresh responder session.")
+            session = establishResponderSession(
+                identity = identity,
+                sessionSlotId = sessionSlotId,
+                conversationId = message.conversationId,
+                peerUid = peerUid,
+                senderIdentityPubKey = message.senderIdentityPubKey,
+                senderEphemeralPubKey = message.senderEphemeralPubKey ?: message.senderRatchetPubKey,
+                senderRatchetPubKey = message.senderRatchetPubKey,
+                usedOneTimePreKeyId = message.usedOneTimePreKeyId
+            )
+        }
+
         if (session == null) {
             session = establishResponderSession(
                 identity = identity,
@@ -331,66 +373,45 @@ class E2eeProtocolEngine(
             return MessagePayload(text = "🔒 Encrypted message (Already processed in previous session)")
         }
 
-        // Check skipped keys map for out-of-order messages
-        val skippedKeyBase64 = session.skippedKeys.remove(nonceId)
+        var workingSession = copySession(session)
         val plaintextBytes = try {
-            if (skippedKeyBase64 != null) {
-                val mk = CryptoPrimitives.decodeBase64(skippedKeyBase64)
-                CryptoPrimitives.aesGcmDecrypt(
-                    key32 = mk,
-                    ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
-                    iv = CryptoPrimitives.decodeBase64(message.iv),
-                    aad = aad
-                )
-            } else {
-                // Perform DH Ratchet step if peer rotated their ratchet key
-                if (message.senderRatchetPubKey != session.peerRatchetPubKey) {
-                    performDhRatchetStep(session, message.senderRatchetPubKey)
-                }
-
-                // Catch up skipped messages if any arrived out of order
-                val gap = message.messageNumber - session.receiveMessageNumber
-                if (gap < 0 || gap > MAX_SKIP_WINDOW) {
-                    return MessagePayload(text = "🔒 Encrypted message (Session counter gap: $gap)")
-                }
-                var recvChain = CryptoPrimitives.decodeBase64(session.receivingChainKeyBase64)
-                var currentNum = session.receiveMessageNumber
-                while (currentNum < message.messageNumber) {
-                    val (nextCk, skippedMk) = CryptoPrimitives.kdfChainKey(recvChain)
-                    val skippedId = "${message.senderRatchetPubKey.takeLast(24)}#$currentNum"
-                    session.skippedKeys[skippedId] = CryptoPrimitives.encodeBase64(skippedMk)
-                    if (session.skippedKeys.size > MAX_SKIP_WINDOW) {
-                        val oldest = session.skippedKeys.keys.first()
-                        session.skippedKeys.remove(oldest)
-                    }
-                    recvChain = nextCk
-                    currentNum++
-                }
-
-                val (nextRecvChain, messageKey) = CryptoPrimitives.kdfChainKey(recvChain)
-                val decrypted = CryptoPrimitives.aesGcmDecrypt(
-                    key32 = messageKey,
-                    ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
-                    iv = CryptoPrimitives.decodeBase64(message.iv),
-                    aad = aad
-                )
-
-                session.receivingChainKeyBase64 = CryptoPrimitives.encodeBase64(nextRecvChain)
-                session.receiveMessageNumber = message.messageNumber + 1
-                session.isInitiatorPendingFirstReply = false
-                decrypted
-            }
+            attemptDecryptWithSession(workingSession, message, aad, nonceId)
         } catch (e: Exception) {
-            Log.w("E2eeEngine", "Decryption fallback for msg ${message.id}: ${e.message}")
-            return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+            Log.w("E2eeEngine", "Decryption with existing session failed for msg ${message.id}: ${e.message}")
+            // Self-healing fallback: If message carries sender ephemeral public key,
+            // sender initialized or re-keyed a session. Re-establish responder session and retry.
+            if (!message.senderEphemeralPubKey.isNullOrBlank()) {
+                try {
+                    Log.i("E2eeEngine", "Attempting self-healing responder session recovery for ${message.conversationId}...")
+                    val healingSession = establishResponderSession(
+                        identity = identity,
+                        sessionSlotId = sessionSlotId,
+                        conversationId = message.conversationId,
+                        peerUid = peerUid,
+                        senderIdentityPubKey = message.senderIdentityPubKey,
+                        senderEphemeralPubKey = message.senderEphemeralPubKey ?: message.senderRatchetPubKey,
+                        senderRatchetPubKey = message.senderRatchetPubKey,
+                        usedOneTimePreKeyId = message.usedOneTimePreKeyId
+                    )
+                    val recovered = attemptDecryptWithSession(healingSession, message, aad, nonceId)
+                    workingSession = healingSession
+                    Log.i("E2eeEngine", "Self-healing responder session recovery SUCCEEDED for ${message.conversationId}")
+                    recovered
+                } catch (healingError: Exception) {
+                    Log.w("E2eeEngine", "Self-healing recovery also failed for msg ${message.id}: ${healingError.message}")
+                    return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+                }
+            } else {
+                return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+            }
         }
 
-        session.processedNonces.add(nonceId)
-        if (session.processedNonces.size > MAX_NONCE_HISTORY) {
-            val iter = session.processedNonces.iterator()
+        workingSession.processedNonces.add(nonceId)
+        if (workingSession.processedNonces.size > MAX_NONCE_HISTORY) {
+            val iter = workingSession.processedNonces.iterator()
             repeat(50) { if (iter.hasNext()) { iter.next(); iter.remove() } }
         }
-        saveSession(myUid, session, slotOverride = sessionSlotId)
+        saveSession(myUid, workingSession, slotOverride = sessionSlotId)
 
         val payload = try {
             deserializePayload(String(plaintextBytes, Charsets.UTF_8))
@@ -399,6 +420,61 @@ class E2eeProtocolEngine(
         }
         cachePlaintext(myUid, cacheKey, ciphertextDigest, payload)
         payload
+    }
+
+    private fun attemptDecryptWithSession(
+        session: RatchetSessionState,
+        message: EncryptedMessage,
+        aad: ByteArray,
+        nonceId: String
+    ): ByteArray {
+        val skippedKeyBase64 = session.skippedKeys.remove(nonceId)
+        if (skippedKeyBase64 != null) {
+            val mk = CryptoPrimitives.decodeBase64(skippedKeyBase64)
+            return CryptoPrimitives.aesGcmDecrypt(
+                key32 = mk,
+                ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
+                iv = CryptoPrimitives.decodeBase64(message.iv),
+                aad = aad
+            )
+        }
+
+        // Perform DH Ratchet step if peer rotated their ratchet key
+        if (message.senderRatchetPubKey != session.peerRatchetPubKey) {
+            performDhRatchetStep(session, message.senderRatchetPubKey)
+        }
+
+        // Catch up skipped messages if any arrived out of order
+        val gap = message.messageNumber - session.receiveMessageNumber
+        if (gap < 0 || gap > MAX_SKIP_WINDOW) {
+            throw IllegalStateException("Session counter gap: $gap")
+        }
+        var recvChain = CryptoPrimitives.decodeBase64(session.receivingChainKeyBase64)
+        var currentNum = session.receiveMessageNumber
+        while (currentNum < message.messageNumber) {
+            val (nextCk, skippedMk) = CryptoPrimitives.kdfChainKey(recvChain)
+            val skippedId = "${message.senderRatchetPubKey.takeLast(24)}#$currentNum"
+            session.skippedKeys[skippedId] = CryptoPrimitives.encodeBase64(skippedMk)
+            if (session.skippedKeys.size > MAX_SKIP_WINDOW) {
+                val oldest = session.skippedKeys.keys.firstOrNull()
+                if (oldest != null) session.skippedKeys.remove(oldest)
+            }
+            recvChain = nextCk
+            currentNum++
+        }
+
+        val (nextRecvChain, messageKey) = CryptoPrimitives.kdfChainKey(recvChain)
+        val decrypted = CryptoPrimitives.aesGcmDecrypt(
+            key32 = messageKey,
+            ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
+            iv = CryptoPrimitives.decodeBase64(message.iv),
+            aad = aad
+        )
+
+        session.receivingChainKeyBase64 = CryptoPrimitives.encodeBase64(nextRecvChain)
+        session.receiveMessageNumber = message.messageNumber + 1
+        session.isInitiatorPendingFirstReply = false
+        return decrypted
     }
 
     /**
@@ -804,6 +880,9 @@ class E2eeProtocolEngine(
         ciphertextDigest: String,
         payload: MessagePayload
     ) {
+        if (payload.text.startsWith("🔒 Encrypted message") || payload.text.startsWith("Unable to decrypt")) {
+            return
+        }
         val memMap = plaintextMemoryCache.getOrPut(myUid) { HashMap() }
         memMap[cacheKey] = ciphertextDigest to payload
 
