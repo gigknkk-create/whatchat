@@ -970,8 +970,12 @@ private fun MessageListPane(
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (disappearingSeconds > 0L) {
-                        item(key = "disappearing_banner") {
+                    item(key = "disappearing_banner") {
+                        AnimatedVisibility(
+                            visible = disappearingSeconds > 0L,
+                            enter = fadeIn(animationSpec = tween(300)) + expandVertically(animationSpec = tween(300)),
+                            exit = fadeOut(animationSpec = tween(300)) + shrinkVertically(animationSpec = tween(300))
+                        ) {
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
@@ -1857,4 +1861,5 @@ private fun MessageBubbleItem(
             }
         }
     }
+}
 }
