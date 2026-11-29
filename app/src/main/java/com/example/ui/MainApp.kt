@@ -738,6 +738,9 @@ private fun AuthenticatedSecureChatHost(
                                                 },
                                                 onSetDisappearingMessages = { seconds ->
                                                     viewModel.setDisappearingMessages(selectedConversation.conversation.id, seconds)
+                                                },
+                                                onVanishModeExited = {
+                                                    viewModel.cleanupVanishMessages(selectedConversation.conversation.id)
                                                 }
                                             )
                                         } else {
@@ -873,6 +876,9 @@ private fun AuthenticatedSecureChatHost(
                                             },
                                             onSetDisappearingMessages = { seconds ->
                                                 viewModel.setDisappearingMessages(targetConv.conversation.id, seconds)
+                                            },
+                                            onVanishModeExited = {
+                                                viewModel.cleanupVanishMessages(targetConv.conversation.id)
                                             },
                                             modifier = Modifier.padding(innerPadding)
                                         )

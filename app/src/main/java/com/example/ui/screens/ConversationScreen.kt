@@ -9,8 +9,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.Animatable
@@ -21,6 +20,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
@@ -87,6 +89,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -109,9 +112,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -136,7 +139,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontStyle
@@ -214,6 +216,7 @@ fun ConversationScreen(
     onToggleBlock: () -> Unit,
     onReportUser: (String) -> Unit,
     onSetDisappearingMessages: (Long) -> Unit = {},
+    onVanishModeExited: () -> Unit = {},
     onResyncSecurity: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -222,10 +225,15 @@ fun ConversationScreen(
     }
 
     val conversationId = conversationItem.conversation.id
-    val disappearingSeconds = maxOf(
-        conversationItem.conversation.disappearingSeconds,
-        conversationItem.preference.disappearingSeconds
-    )
+    val disappearingSeconds = conversationItem.conversation.disappearingSeconds
+    val isVanishMode = disappearingSeconds > 0L
+    var prevVanishState by remember(conversationId) { mutableStateOf(isVanishMode) }
+    LaunchedEffect(isVanishMode) {
+        if (prevVanishState && !isVanishMode) {
+            onVanishModeExited()
+        }
+        prevVanishState = isVanishMode
+    }
     var replyTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editSeedVersion by remember(conversationId) { mutableIntStateOf(0) }
@@ -235,7 +243,6 @@ fun ConversationScreen(
     var inChatQuery by remember(conversationId) { mutableStateOf("") }
     var showReportDialog by remember { mutableStateOf(false) }
     var showProfileDialog by remember { mutableStateOf(false) }
-    var showDisappearingDialog by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -265,46 +272,54 @@ fun ConversationScreen(
         else -> null
     }
 
+    val screenBackground by animateColorAsState(
+        targetValue = if (isVanishMode) Color.Black else MaterialTheme.colorScheme.background,
+        animationSpec = tween(200),
+        label = "vanishScreenBg"
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(screenBackground)
             .windowInsetsPadding(
                 if (showBackButton) WindowInsets.navigationBars.union(WindowInsets.ime)
                 else WindowInsets.ime
             )
     ) {
-        ChatHeader(
-            peerTitle = peerTitle,
-            avatarBase64 = conversationItem.peerProfile?.avatarBase64,
-            isOnline = isPeerOnline,
-            isSelfNotes = conversationItem.isSelfNotes,
-            isPeerTyping = conversationItem.isPeerTyping,
-            statusSubtitle = statusSubtitle,
-            isBlocked = isBlocked,
-            isInstantVoiceAllowedForPeer = isInstantVoiceAllowedForPeer,
-            canStartInstantVoice = canStartInstantVoice,
-            showBackButton = showBackButton,
-            showInChatSearch = showInChatSearch,
-            inChatQuery = inChatQuery,
-            onInChatQueryChange = { inChatQuery = it },
-            onToggleInChatSearch = {
-                if (showInChatSearch) inChatQuery = ""
-                showInChatSearch = !showInChatSearch
-            },
-            onBack = onBack,
-            onStartAudioCall = onStartAudioCall,
-            onStartVideoCall = onStartVideoCall,
-            onStartInstantVoice = onStartInstantVoice,
-            onToggleInstantVoice = onToggleInstantVoice,
-            onViewContact = { showProfileDialog = true },
-            onClearHistory = onClearHistory,
-            onToggleBlock = onToggleBlock,
-            onShowReportDialog = { showReportDialog = true },
-            disappearingSeconds = disappearingSeconds,
-            onOpenDisappearingDialog = { showDisappearingDialog = true },
-            onResyncSecurity = onResyncSecurity
-        )
+        if (!isVanishMode) {
+            ChatHeader(
+                peerTitle = peerTitle,
+                avatarBase64 = conversationItem.peerProfile?.avatarBase64,
+                isOnline = isPeerOnline,
+                isSelfNotes = conversationItem.isSelfNotes,
+                isPeerTyping = conversationItem.isPeerTyping,
+                statusSubtitle = statusSubtitle,
+                isBlocked = isBlocked,
+                isInstantVoiceAllowedForPeer = isInstantVoiceAllowedForPeer,
+                canStartInstantVoice = canStartInstantVoice,
+                showBackButton = showBackButton,
+                showInChatSearch = showInChatSearch,
+                inChatQuery = inChatQuery,
+                onInChatQueryChange = { inChatQuery = it },
+                onToggleInChatSearch = {
+                    if (showInChatSearch) inChatQuery = ""
+                    showInChatSearch = !showInChatSearch
+                },
+                onBack = onBack,
+                onStartAudioCall = onStartAudioCall,
+                onStartVideoCall = onStartVideoCall,
+                onStartInstantVoice = onStartInstantVoice,
+                onToggleInstantVoice = onToggleInstantVoice,
+                onViewContact = { showProfileDialog = true },
+                onClearHistory = onClearHistory,
+                onToggleBlock = onToggleBlock,
+                onShowReportDialog = { showReportDialog = true },
+                disappearingSeconds = disappearingSeconds,
+                onToggleVanishMode = { onSetDisappearingMessages(1L) },
+                onResyncSecurity = onResyncSecurity
+            )
+        }
 
         MessageListPane(
             conversationId = conversationId,
@@ -319,7 +334,7 @@ fun ConversationScreen(
             onLongPressMessage = { msg -> selectedMessageForActions = msg },
             onReplyMessage = { msg -> replyTarget = msg },
             onDeleteMessage = onDeleteMessage,
-            onOpenDisappearingDialog = { showDisappearingDialog = true },
+            onExitVanishMode = { onSetDisappearingMessages(0L) },
             onResyncSecurity = onResyncSecurity,
             onLoadAttachment = onLoadAttachment,
             onViewFullImage = onViewFullImage,
@@ -331,13 +346,13 @@ fun ConversationScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .background(if (isVanishMode) Color(0xFF141416) else MaterialTheme.colorScheme.surfaceVariant)
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
                 Text(
                     text = "Sending (${(uploadProgress * 100).toInt()}%)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (isVanishMode) Color(0xFFF2F2F7) else MaterialTheme.colorScheme.primary
                 )
                 Spacer(Modifier.height(4.dp))
                 LinearProgressIndicator(
@@ -349,6 +364,7 @@ fun ConversationScreen(
 
         IsolatedMessageComposer(
             conversationId = conversationId,
+            isVanishMode = isVanishMode,
             isBlocked = isBlocked,
             replyTarget = replyTarget,
             editTarget = editTarget,
@@ -520,17 +536,6 @@ fun ConversationScreen(
             onDismiss = { showProfileDialog = false }
         )
     }
-
-    if (showDisappearingDialog) {
-        DisappearingMessagesDialog(
-            currentDurationSeconds = disappearingSeconds,
-            onSelectDuration = { secs ->
-                onSetDisappearingMessages(secs)
-                showDisappearingDialog = false
-            },
-            onDismiss = { showDisappearingDialog = false }
-        )
-    }
 }
 
 @Composable
@@ -559,7 +564,7 @@ private fun ChatHeader(
     onToggleBlock: () -> Unit,
     onShowReportDialog: () -> Unit,
     disappearingSeconds: Long = 0L,
-    onOpenDisappearingDialog: () -> Unit = {},
+    onToggleVanishMode: () -> Unit = {},
     onResyncSecurity: () -> Unit = {}
 ) {
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -696,32 +701,18 @@ private fun ChatHeader(
                     }
                     if (!isSelfNotes) {
                         DropdownMenuItem(
-                            text = { Text("Disappearing messages") },
+                            text = { Text("Vanish Mode") },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Filled.Timer,
+                                    imageVector = Icons.Filled.VisibilityOff,
                                     contentDescription = null,
                                     tint = if (disappearingSeconds > 0L) MaterialTheme.colorScheme.secondary
                                     else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             },
-                            trailingIcon = {
-                                if (disappearingSeconds > 0L) {
-                                    Text(
-                                        text = when (disappearingSeconds) {
-                                            120L -> "2 min"
-                                            86400L -> "24h"
-                                            604800L -> "7d"
-                                            else -> "${disappearingSeconds / 60}m"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.secondary
-                                    )
-                                }
-                            },
                             onClick = {
                                 showOverflowMenu = false
-                                onOpenDisappearingDialog()
+                                onToggleVanishMode()
                             }
                         )
                     }
@@ -808,7 +799,7 @@ private fun MessageListPane(
     onLongPressMessage: (DecryptedMessage) -> Unit,
     onReplyMessage: (DecryptedMessage) -> Unit,
     onDeleteMessage: (String) -> Unit = {},
-    onOpenDisappearingDialog: () -> Unit = {},
+    onExitVanishMode: () -> Unit = {},
     onResyncSecurity: () -> Unit = {},
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
@@ -816,22 +807,14 @@ private fun MessageListPane(
     modifier: Modifier = Modifier
 ) {
     val scrollScope = rememberCoroutineScope()
-    val nowMs = remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(disappearingSeconds) {
-        if (disappearingSeconds > 0L) {
-            while (isActive) {
-                delay(1000L)
-                nowMs.longValue = System.currentTimeMillis()
-            }
-        }
-    }
+    val isVanishMode = disappearingSeconds > 0L
 
     var cachedMessages by remember(conversationId) { mutableStateOf<List<DecryptedMessage>>(emptyList()) }
     if (messagesState is UiState.Success) {
         cachedMessages = messagesState.data
     }
     val messages = if (messagesState is UiState.Success) messagesState.data else cachedMessages
-    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds, nowMs.longValue) {
+    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds) {
         val base = if (!showInChatSearch || inChatQuery.isBlank()) messages
         else {
             val q = inChatQuery.trim().lowercase()
@@ -840,18 +823,9 @@ private fun MessageListPane(
                     (it.attachment?.fileName?.lowercase()?.contains(q) == true)
             }
         }
-        if (disappearingSeconds > 0L) {
-            val ttlMs = disappearingSeconds * 1000L
+        if (isVanishMode) {
             base.filter { msg ->
-                if (msg.deleted || !msg.isDisappearing) {
-                    false
-                } else if (msg.status == "READ" && disappearingSeconds in 1..86400) {
-                    val baseline = msg.readAtMillis ?: msg.timestampMillis
-                    val elapsed = nowMs.longValue - baseline
-                    elapsed < ttlMs
-                } else {
-                    true
-                }
+                !msg.deleted && msg.isDisappearing && msg.vanishSessionId == disappearingSeconds
             }
         } else {
             base.filter { msg ->
@@ -860,16 +834,20 @@ private fun MessageListPane(
         }
     }
 
-    val initialLastIdx = remember(conversationId) {
-        ((messagesState as? UiState.Success)?.data?.lastIndex ?: 0).coerceAtLeast(0)
-    }
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialLastIdx)
+    val headerCount = if (isVanishMode) 1 else 0
+    val targetBottomIndex = (headerCount + filteredMessages.lastIndex + (if (isPeerTyping) 1 else 0)).coerceAtLeast(0)
 
-    var initialScrolled by remember(conversationId) {
-        mutableStateOf((messagesState as? UiState.Success)?.data?.isNotEmpty() == true)
+    val listState = key(conversationId, isVanishMode) {
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = targetBottomIndex,
+            initialFirstVisibleItemScrollOffset = if (targetBottomIndex > 0) 100_000 else 0
+        )
     }
-    var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
-    var stickToBottom by remember(conversationId) { mutableStateOf(true) }
+
+    var prevViewportHeight by remember(conversationId, isVanishMode) { mutableIntStateOf(0) }
+    var stickToBottom by remember(conversationId, isVanishMode) { mutableStateOf(true) }
+    var lastSnappedCount by remember(conversationId, isVanishMode) { mutableIntStateOf(-1) }
+    var lastSnappedLastId by remember(conversationId, isVanishMode) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isPeerTyping) {
         if (isPeerTyping && stickToBottom) {
@@ -880,7 +858,7 @@ private fun MessageListPane(
         }
     }
 
-    LaunchedEffect(listState, conversationId) {
+    LaunchedEffect(listState, conversationId, isVanishMode) {
         snapshotFlow {
             val info = listState.layoutInfo
             val total = info.totalItemsCount
@@ -899,23 +877,36 @@ private fun MessageListPane(
         }
     }
 
-    LaunchedEffect(filteredMessages.size, filteredMessages.lastOrNull()?.id) {
+    LaunchedEffect(conversationId, isVanishMode, filteredMessages.size, filteredMessages.lastOrNull()?.id) {
         if (filteredMessages.isNotEmpty() && !showInChatSearch) {
-            if (!initialScrolled) {
-                listState.scrollToItem(filteredMessages.lastIndex, 100_000)
-                initialScrolled = true
+            val lastId = filteredMessages.lastOrNull()?.id
+            val bottomIdx = (headerCount + filteredMessages.lastIndex + (if (isPeerTyping) 1 else 0)).coerceAtLeast(0)
+            if (lastSnappedCount <= 0) {
+                listState.scrollToItem(bottomIdx, 100_000)
                 stickToBottom = true
-            } else if (stickToBottom || filteredMessages.lastOrNull()?.senderUid == currentUserId) {
-                stickToBottom = true
-                listState.animateScrollToItem(filteredMessages.lastIndex)
+            } else if (filteredMessages.size != lastSnappedCount || lastId != lastSnappedLastId) {
+                if (stickToBottom || filteredMessages.lastOrNull()?.senderUid == currentUserId) {
+                    stickToBottom = true
+                    listState.animateScrollToItem(bottomIdx)
+                }
             }
+            lastSnappedCount = filteredMessages.size
+            lastSnappedLastId = lastId
+        } else if (lastSnappedCount == -1) {
+            lastSnappedCount = 0
         }
+    }
+
+    val statusBarTopPadding = if (isVanishMode) {
+        WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 48.dp
+    } else {
+        14.dp
     }
 
     Box(modifier = modifier) {
         if (messagesState is UiState.Loading && messages.isEmpty()) {
             CircularProgressIndicator(
-                color = MaterialTheme.colorScheme.primary,
+                color = if (isVanishMode) Color(0xFFF2F2F7) else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.align(Alignment.Center)
             )
         } else if (messagesState is UiState.Error && messages.isEmpty()) {
@@ -928,7 +919,7 @@ private fun MessageListPane(
             Column(modifier = Modifier.fillMaxSize()) {
                 if (messagesState is UiState.Error && messages.isNotEmpty()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (isVanishMode) Color(0xFF141416) else MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(8.dp)
                     ) {
@@ -956,71 +947,41 @@ private fun MessageListPane(
                             }
                             prevViewportHeight = newH
                         },
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = statusBarTopPadding, bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    item(key = "disappearing_banner") {
-                        AnimatedVisibility(
-                            visible = disappearingSeconds > 0L,
-                            enter = fadeIn(animationSpec = tween(300)) + expandVertically(animationSpec = tween(300)),
-                            exit = fadeOut(animationSpec = tween(300)) + shrinkVertically(animationSpec = tween(300))
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 6.dp)
-                                    .clickable(onClick = onOpenDisappearingDialog)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Timer,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    val durationLabel = when (disappearingSeconds) {
-                                        120L -> "2 minutes"
-                                        86400L -> "24 hours"
-                                        604800L -> "7 days"
-                                        7776000L -> "90 days"
-                                        else -> "${disappearingSeconds / 60}m"
-                                    }
-                                    Text(
-                                        text = "⏱️ Vanish Mode on • Messages disappear when turned off, or $durationLabel after read.",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (disappearingSeconds > 0L && filteredMessages.isEmpty()) {
-                        item(key = "vanish_mode_empty_hint") {
+                    if (isVanishMode) {
+                        item(key = "vanish_mode_header") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 36.dp, horizontal = 24.dp),
+                                    .padding(
+                                        top = if (filteredMessages.isEmpty()) 56.dp else 8.dp,
+                                        bottom = if (filteredMessages.isEmpty()) 24.dp else 16.dp,
+                                        start = 24.dp,
+                                        end = 24.dp
+                                    ),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VisibilityOff,
+                                    contentDescription = null,
+                                    tint = Color(0xFF9A9AA0),
+                                    modifier = Modifier.size(30.dp)
+                                )
+                                Spacer(Modifier.height(10.dp))
                                 Text(
-                                    text = "💬 You're in Vanish Mode",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "You're in Vanish Mode",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Color(0xFFF2F2F7),
+                                    fontWeight = FontWeight.SemiBold,
+                                    textAlign = TextAlign.Center
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "Messages sent here vanish when vanish mode is turned off. Your original messages will return when turned off.",
+                                    text = "Messages sent here disappear when Vanish Mode is turned off. Old messages return automatically.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = Color(0xFF8E8E93),
                                     textAlign = TextAlign.Center
                                 )
                             }
@@ -1036,6 +997,7 @@ private fun MessageListPane(
                         MessageBubbleItem(
                             message = msg,
                             isMine = isMine,
+                            isVanishMode = isVanishMode,
                             decryptedBytes = msg.attachment?.let { decryptedMediaCache[it.attachmentId] },
                             downloadProgress = msg.attachment?.let { downloadingAttachmentIds[it.attachmentId] },
                             onLongPress = { if (!msg.deleted) onLongPressMessage(msg) },
@@ -1058,12 +1020,45 @@ private fun MessageListPane(
                                 Text(
                                     text = "typing...",
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
-                                    color = Color(0xFF00A884),
+                                    color = if (isVanishMode) Color(0xFF8E8E93) else Color(0xFF00A884),
                                     fontWeight = FontWeight.Medium
                                 )
                             }
                         }
                     }
+                }
+            }
+        }
+        if (isVanishMode) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = Color(0xFF141416).copy(alpha = 0.88f),
+                border = BorderStroke(1.dp, Color(0xFF27272B)),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 12.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(onClick = onExitVanishMode)
+                    .testTag("exit_vanish_mode_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VisibilityOff,
+                        contentDescription = null,
+                        tint = Color(0xFFF2F2F7),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Turn off Vanish Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFF2F2F7),
+                        fontWeight = FontWeight.Medium
+                    )
                 }
             }
         }
@@ -1073,6 +1068,7 @@ private fun MessageListPane(
 @Composable
 private fun IsolatedMessageComposer(
     conversationId: String,
+    isVanishMode: Boolean = false,
     isBlocked: Boolean,
     replyTarget: DecryptedMessage?,
     editTarget: DecryptedMessage?,
@@ -1133,7 +1129,7 @@ private fun IsolatedMessageComposer(
     Column(modifier = Modifier.fillMaxWidth()) {
         if (replyTarget != null || editTarget != null) {
             Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                color = if (isVanishMode) Color(0xFF141416) else MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1194,10 +1190,27 @@ private fun IsolatedMessageComposer(
             }
         } else {
             val darkTheme = isSystemInDarkTheme()
-            val pillColor = if (darkTheme) Color(0xFF1F2C34) else Color.White
-            val iconTint = if (darkTheme) Color(0xFF8696A0) else Color(0xFF54656F)
-            val fabColor = if (darkTheme) Color(0xFF21C063) else Color(0xFF00A884)
-            val fabIconTint = if (darkTheme) Color(0xFF0B141A) else Color.White
+            val pillColor = when {
+                isVanishMode -> Color(0xFF141416)
+                darkTheme -> Color(0xFF1F2C34)
+                else -> Color.White
+            }
+            val iconTint = when {
+                isVanishMode -> Color(0xFF8E8E93)
+                darkTheme -> Color(0xFF8696A0)
+                else -> Color(0xFF54656F)
+            }
+            val fabColor = when {
+                isVanishMode -> Color(0xFF1F1F24)
+                darkTheme -> Color(0xFF21C063)
+                else -> Color(0xFF00A884)
+            }
+            val fabIconTint = when {
+                isVanishMode -> Color(0xFFF2F2F7)
+                darkTheme -> Color(0xFF0B141A)
+                else -> Color.White
+            }
+            val vanishBorder = if (isVanishMode) BorderStroke(1.dp, Color(0xFF27272B)) else null
 
             Row(
                 modifier = Modifier
@@ -1209,7 +1222,8 @@ private fun IsolatedMessageComposer(
                 Surface(
                     shape = RoundedCornerShape(26.dp),
                     color = pillColor,
-                    shadowElevation = if (darkTheme) 0.dp else 1.5.dp,
+                    border = vanishBorder,
+                    shadowElevation = if (isVanishMode || darkTheme) 0.dp else 1.5.dp,
                     modifier = Modifier
                         .weight(1f)
                         .defaultMinSize(minHeight = 48.dp)
@@ -1290,7 +1304,7 @@ private fun IsolatedMessageComposer(
                                     capitalization = KeyboardCapitalization.Sentences,
                                     autoCorrectEnabled = true
                                 ),
-                                cursorBrush = SolidColor(Color(0xFF21C063)),
+                                cursorBrush = SolidColor(if (isVanishMode) Color.White else Color(0xFF21C063)),
                                 maxLines = 6,
                                 modifier = Modifier
                                     .weight(1f)
@@ -1352,7 +1366,8 @@ private fun IsolatedMessageComposer(
                 Surface(
                     shape = CircleShape,
                     color = fabColor,
-                    shadowElevation = 2.dp,
+                    border = vanishBorder,
+                    shadowElevation = if (isVanishMode) 0.dp else 2.dp,
                     modifier = Modifier
                         .size(48.dp)
                         .clickable {
@@ -1407,7 +1422,7 @@ private fun IsolatedMessageComposer(
 
             AnimatedVisibility(visible = showEmojiPicker) {
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = if (isVanishMode) Color(0xFF101012) else MaterialTheme.colorScheme.surfaceContainerLow,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(164.dp)
@@ -1444,6 +1459,7 @@ private fun IsolatedMessageComposer(
 private fun MessageBubbleItem(
     message: DecryptedMessage,
     isMine: Boolean,
+    isVanishMode: Boolean = false,
     decryptedBytes: ByteArray?,
     downloadProgress: Float?,
     onLongPress: () -> Unit,
@@ -1454,20 +1470,25 @@ private fun MessageBubbleItem(
     onDownloadAttachment: (AttachmentMeta) -> Unit
 ) {
     val darkTheme = isSystemInDarkTheme()
+    val bubbleBorder = if (isVanishMode) BorderStroke(1.dp, Color(0xFF27272B)) else null
     val bubbleColor = when {
+        isVanishMode && message.deleted -> Color(0xFF0E0E10)
+        isVanishMode -> Color(0xFF141416)
         message.deleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
         isMine -> if (darkTheme) OutgoingBubbleDark else OutgoingBubbleLight
         else -> if (darkTheme) IncomingBubbleDark else IncomingBubbleLight
     }
     val textColor = when {
+        isVanishMode && message.deleted -> Color(0xFF8E8E93)
+        isVanishMode -> Color(0xFFF2F2F7)
         message.deleted -> MaterialTheme.colorScheme.onSurfaceVariant
         isMine -> if (darkTheme) OnOutgoingBubbleDark else OnOutgoingBubbleLight
         else -> if (darkTheme) OnIncomingBubbleDark else OnIncomingBubbleLight
     }
-    val secondaryTextColor = if (isMine && !message.deleted) {
-        if (darkTheme) OnOutgoingBubbleDark.copy(alpha = 0.72f) else OnOutgoingBubbleLight.copy(alpha = 0.65f)
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+    val secondaryTextColor = when {
+        isVanishMode -> Color(0xFF8E8E93)
+        isMine && !message.deleted -> if (darkTheme) OnOutgoingBubbleDark.copy(alpha = 0.72f) else OnOutgoingBubbleLight.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     val offsetX = remember { Animatable(0f) }
@@ -1555,6 +1576,7 @@ private fun MessageBubbleItem(
                 bottomEnd = if (isMine) 4.dp else 18.dp
             ),
             color = bubbleColor,
+            border = bubbleBorder,
             modifier = Modifier
                 .widthIn(max = 304.dp)
                 .combinedClickable(onClick = {}, onLongClick = onLongPress)
@@ -1585,8 +1607,11 @@ private fun MessageBubbleItem(
                 if (!message.replyToPreview.isNullOrBlank() && !message.deleted) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (isMine) Color.White.copy(alpha = 0.16f)
-                        else MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                        color = when {
+                            isVanishMode -> Color.White.copy(alpha = 0.08f)
+                            isMine -> Color.White.copy(alpha = 0.16f)
+                            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(bottom = 6.dp)
@@ -1594,7 +1619,11 @@ private fun MessageBubbleItem(
                         Text(
                             text = message.replyToPreview,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isMine) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when {
+                                isVanishMode -> Color.White.copy(alpha = 0.85f)
+                                isMine -> Color.White.copy(alpha = 0.9f)
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
@@ -1720,7 +1749,11 @@ private fun MessageBubbleItem(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = if (isMine) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.15f),
+                            color = when {
+                                isVanishMode -> Color.White.copy(alpha = 0.14f)
+                                isMine -> Color.White.copy(alpha = 0.2f)
+                                else -> MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
+                            },
                             modifier = Modifier
                                 .size(36.dp)
                                 .clickable {
@@ -1773,7 +1806,10 @@ private fun MessageBubbleItem(
                                         .width(3.dp)
                                         .height(heightDp.dp)
                                         .clip(RoundedCornerShape(2.dp))
-                                        .background(if (active) MaterialTheme.colorScheme.primary else secondaryTextColor)
+                                        .background(
+                                            if (active) (if (isVanishMode) Color.White else MaterialTheme.colorScheme.primary)
+                                            else secondaryTextColor
+                                        )
                                 )
                             }
                         }

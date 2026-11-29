@@ -257,7 +257,8 @@ data class MessagePayload(
     val replyToPreview: String? = null,
     val forwarded: Boolean = false,
     val attachment: AttachmentMeta? = null,
-    val isDisappearing: Boolean = false
+    val isDisappearing: Boolean = false,
+    val vanishSessionId: Long = 0L
 )
 
 data class DecryptedMessage(
@@ -280,7 +281,8 @@ data class DecryptedMessage(
     val decryptedSuccessfully: Boolean,
     val readAtMillis: Long? = null,
     val timestampMillis: Long,
-    val isDisappearing: Boolean = false
+    val isDisappearing: Boolean = false,
+    val vanishSessionId: Long = 0L
 )
 
 data class ConversationListItem(

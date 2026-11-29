@@ -967,6 +967,7 @@ class E2eeProtocolEngine(
             payload.replyToPreview?.let { put("replyToPreview", it) }
             put("forwarded", payload.forwarded)
             if (payload.isDisappearing) put("isDisappearing", true)
+            if (payload.vanishSessionId > 0L) put("vanishSessionId", payload.vanishSessionId)
             payload.attachment?.let { att ->
                 put("attachment", JSONObject().apply {
                     put("attachmentId", att.attachmentId)
@@ -1002,7 +1003,8 @@ class E2eeProtocolEngine(
             replyToPreview = obj.optString("replyToPreview").takeIf { it.isNotEmpty() },
             forwarded = obj.optBoolean("forwarded", false),
             attachment = att,
-            isDisappearing = obj.optBoolean("isDisappearing", false)
+            isDisappearing = obj.optBoolean("isDisappearing", false),
+            vanishSessionId = obj.optLong("vanishSessionId", 0L)
         )
     }
 

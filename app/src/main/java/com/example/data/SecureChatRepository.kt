@@ -900,13 +900,12 @@ class SecureChatRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            upsertChatPreference(conversationId, disappearingSeconds = seconds)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            upsertChatPreference(conversationId, disappearingSeconds = seconds)
-            Result.success(Unit)
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
         }
     }
 
