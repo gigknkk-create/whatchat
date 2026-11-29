@@ -1514,4 +1514,43 @@ class SecureChatRepository(
         val USERNAME_REGEX = Regex("^[a-z0-9_]{3,24}$")
         private const val BUNDLE_CACHE_TTL_MS = 120_000L
     }
+
+    // -------------------------------------------------------------------------
+    // Bulk Message Deletion (wipe all messages on server for all conversations)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Deletes every message document from Firestore across all supplied conversation IDs.
+     * Contacts, profile, and conversation metadata are preserved.
+     * Uses batched deletes (max 400 per batch) to stay within Firestore limits.
+     */
+    suspend fun deleteAllServerMessages(conversationIds: List<String>): Result<Int> = withContext(Dispatchers.IO) {
+        val path = "conversations/*/messages"
+        return@withContext try {
+            requireUserId()
+            var totalDeleted = 0
+            for (convId in conversationIds) {
+                var lastDoc: com.google.firebase.firestore.DocumentSnapshot? = null
+                while (true) {
+                    val query = db.collection("conversations").document(convId).collection("messages")
+                        .limit(400)
+                        .let { q -> if (lastDoc != null) q.startAfter(lastDoc!!) else q }
+                    val snap = query.get().await()
+                    if (snap.isEmpty) break
+                    val batch = db.batch()
+                    snap.documents.forEach { doc -> batch.delete(doc.reference) }
+                    batch.commit().await()
+                    totalDeleted += snap.size()
+                    lastDoc = snap.documents.last()
+                    if (snap.size() < 400) break
+                }
+            }
+            Result.success(totalDeleted)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
 }

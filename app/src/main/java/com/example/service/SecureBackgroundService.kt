@@ -1,6 +1,8 @@
 package com.example.service
 
+import android.app.AlarmManager
 import android.app.ForegroundServiceStartNotAllowedException
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -44,9 +46,25 @@ class SecureBackgroundService : Service() {
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
-        // Re-ensure service remains alive after user swipes the activity task from Recents
+        // Re-ensure service remains alive after user swipes the activity task from Recents (crucial for MIUI/Redmi)
         if (Firebase.auth.currentUser != null) {
-            start(applicationContext)
+            val restartIntent = Intent(applicationContext, SecureBackgroundService::class.java)
+            val pendingIntent = PendingIntent.getService(
+                applicationContext,
+                999,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            try {
+                alarmManager?.set(
+                    AlarmManager.RTC_WAKEUP,
+                    System.currentTimeMillis() + 1000L,
+                    pendingIntent
+                )
+            } catch (_: Exception) {
+                start(applicationContext)
+            }
         }
     }
 
@@ -56,6 +74,25 @@ class SecureBackgroundService : Service() {
             ?.onBackgroundServiceStateChanged(false)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
+        // Wakeup watchdog if destroyed unexpectedly by OS memory trimmer
+        if (Firebase.auth.currentUser != null) {
+            val restartIntent = Intent(applicationContext, SecureBackgroundService::class.java)
+            val pendingIntent = PendingIntent.getService(
+                applicationContext,
+                999,
+                restartIntent,
+                PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+            )
+            val alarmManager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            try {
+                alarmManager?.set(
+                    AlarmManager.RTC_WAKEUP,
+                    System.currentTimeMillis() + 2000L,
+                    pendingIntent
+                )
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun promoteToForeground() {

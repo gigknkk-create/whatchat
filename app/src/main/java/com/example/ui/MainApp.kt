@@ -597,6 +597,7 @@ private fun AuthenticatedSecureChatHost(
                                         onRotateSignedPreKey = viewModel::rotateSignedPreKey,
                                         onReplenishPreKeys = viewModel::replenishOneTimePreKeys,
                                         onUnblockUser = viewModel::unblockUser,
+                                        onDeleteAllServerMessages = viewModel::deleteAllServerMessages,
                                         onSignOut = {
                                             performSecureSignOut(
                                                 credentialManager = credentialManager,

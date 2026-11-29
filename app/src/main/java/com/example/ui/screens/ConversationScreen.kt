@@ -732,16 +732,6 @@ private fun ChatHeader(
                     )
                     if (!isSelfNotes) {
                         DropdownMenuItem(
-                            text = { Text("Resync encryption keys") },
-                            leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = MaterialTheme.colorScheme.primary) },
-                            onClick = {
-                                showOverflowMenu = false
-                                onResyncSecurity()
-                            }
-                        )
-                    }
-                    if (!isSelfNotes) {
-                        DropdownMenuItem(
                             text = { Text(if (isBlocked) "Unblock" else "Block") },
                             leadingIcon = { Icon(Icons.Filled.Block, null) },
                             onClick = {
@@ -1614,35 +1604,6 @@ private fun MessageBubbleItem(
                         fontStyle = if (message.deleted) FontStyle.Italic else FontStyle.Normal,
                         color = textColor
                     )
-                }
-
-                if (!message.decryptedSuccessfully || message.text.contains("mismatch", ignoreCase = true) || message.text.contains("Unable to decrypt", ignoreCase = true)) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                            .clickable { onResyncSecurity() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Refresh,
-                                contentDescription = "Resync",
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "Keys out of sync · Tap to Resync Security",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
-                    }
                 }
 
                 Spacer(Modifier.height(3.dp))

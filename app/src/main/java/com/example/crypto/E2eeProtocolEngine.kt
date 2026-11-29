@@ -217,7 +217,27 @@ class E2eeProtocolEngine(
     }
 
     /**
-     * Encrypts an outgoing message payload using X3DH + Double Ratchet + AES-256-GCM.
+     * Version-independent deterministic conversation key derivation.
+     * Computes ECDH(MyIdentityPrivateKey, PeerIdentityPublicKey) and derives
+     * a 256-bit AES-GCM conversation key via HKDF-SHA256.
+     * Because this key is derived solely from the two participants' identity keys,
+     * it NEVER desynchronizes across app updates, reboots, migrations, or versions!
+     */
+    fun deriveStableConversationKey(myUid: String, peerIdentityPubKeyBase64: String, conversationId: String): ByteArray {
+        val identity = getOrCreateLocalIdentity(myUid)
+        val myPrivKey = CryptoPrimitives.decodePrivateKey(identity.identityPrivKey)
+        val peerPubKey = CryptoPrimitives.decodePublicKey(peerIdentityPubKeyBase64)
+        val sharedSecret = CryptoPrimitives.ecdh(myPrivKey, peerPubKey)
+        return CryptoPrimitives.hkdfSha256(
+            ikm = sharedSecret,
+            salt = "WhatChat-Version-Independent-E2EE-v1".toByteArray(Charsets.UTF_8),
+            info = conversationId.toByteArray(Charsets.UTF_8),
+            outputLength = 32
+        )
+    }
+
+    /**
+     * Encrypts an outgoing message payload using version-independent stable key + AES-256-GCM.
      */
     fun encryptOutgoingMessage(
         myUid: String,
@@ -239,16 +259,6 @@ class E2eeProtocolEngine(
         }
 
         var session = loadSession(myUid, conversationId)
-
-        // Peer Key Rotation Hygiene:
-        // If an existing session was negotiated with an older identity public key of the peer
-        // (e.g. peer reinstalled app or cleared app data), discard the stale session and re-establish.
-        if (session != null && session.peerIdentityPubKey != peerBundle.identityPublicKey) {
-            Log.i("E2eeEngine", "Peer identity key rotated for $peerUid; resetting session.")
-            deleteSession(myUid, conversationId)
-            session = null
-        }
-
         if (session == null) {
             session = establishInitiatorSession(
                 identity = identity,
@@ -260,39 +270,32 @@ class E2eeProtocolEngine(
             )
         }
 
-        val (nextSendChain, messageKey) = CryptoPrimitives.kdfChainKey(
-            CryptoPrimitives.decodeBase64(session.sendingChainKeyBase64)
-        )
-        val msgNumber = session.sendMessageNumber
-        session.sendingChainKeyBase64 = CryptoPrimitives.encodeBase64(nextSendChain)
-        session.sendMessageNumber = msgNumber + 1
+        val msgNumber = session.sendMessageNumber + 1
+        session.sendMessageNumber = msgNumber
+        saveSession(myUid, session)
+
+        // Derive version-independent stable key
+        val stableKey = deriveStableConversationKey(myUid, peerBundle.identityPublicKey, conversationId)
 
         val aad = buildAad(
             conversationId = conversationId,
             senderUid = myUid,
             recipientUid = peerUid,
             messageNumber = msgNumber,
-            ratchetPubKey = session.ourRatchetPubKey
+            ratchetPubKey = identity.identityPubKey
         )
         val plaintextBytes = serializePayload(payload).toByteArray(Charsets.UTF_8)
-        val (ciphertext, iv) = CryptoPrimitives.aesGcmEncrypt(messageKey, plaintextBytes, aad)
-
-        val ephemeralForHeader = if (session.isInitiatorPendingFirstReply || session.receiveMessageNumber == 0) {
-            session.initialEphemeralPubKey
-        } else null
-        val opkIdForHeader = if (session.isInitiatorPendingFirstReply) session.initialUsedOpkId else null
-
-        saveSession(myUid, session)
+        val (ciphertext, iv) = CryptoPrimitives.aesGcmEncrypt(stableKey, plaintextBytes, aad)
 
         EncryptedEnvelopeResult(
             ciphertextBase64 = CryptoPrimitives.encodeBase64(ciphertext),
             ivBase64 = CryptoPrimitives.encodeBase64(iv),
-            senderRatchetPubKey = session.ourRatchetPubKey,
+            senderRatchetPubKey = identity.identityPubKey,
             senderIdentityPubKey = identity.identityPubKey,
-            senderEphemeralPubKey = ephemeralForHeader,
-            usedOneTimePreKeyId = opkIdForHeader,
+            senderEphemeralPubKey = null,
+            usedOneTimePreKeyId = null,
             messageNumber = msgNumber,
-            chainIndex = session.chainIndex
+            chainIndex = 0
         )
     }
 
@@ -332,6 +335,26 @@ class E2eeProtocolEngine(
             messageNumber = message.messageNumber,
             ratchetPubKey = message.senderRatchetPubKey
         )
+
+        // 1. Try version-independent stable key first (fast, reliable, zero session key mismatch)
+        try {
+            val stableKey = deriveStableConversationKey(myUid, message.senderIdentityPubKey, message.conversationId)
+            val plaintextBytes = CryptoPrimitives.aesGcmDecrypt(
+                key32 = stableKey,
+                ciphertext = CryptoPrimitives.decodeBase64(message.ciphertext),
+                iv = CryptoPrimitives.decodeBase64(message.iv),
+                aad = aad
+            )
+            val payload = try {
+                deserializePayload(String(plaintextBytes, Charsets.UTF_8))
+            } catch (_: Exception) {
+                MessagePayload(text = String(plaintextBytes, Charsets.UTF_8).take(2000))
+            }
+            cachePlaintext(myUid, cacheKey, ciphertextDigest, payload)
+            return payload
+        } catch (stableErr: Exception) {
+            Log.d("E2eeEngine", "Stable key decrypt fallback: ${stableErr.message}")
+        }
 
         var session = loadSession(myUid, message.conversationId)
 
@@ -1010,6 +1033,7 @@ class E2eeProtocolEngine(
         private const val SESSIONS_KEY_NAME = "ratchet_sessions"
         private const val PLAINTEXT_CACHE_NAME = "decrypted_cache"
         private const val PREVIEW_CACHE_NAME = "preview_cache"
+        private const val STABLE_DEVICE_KEY_NAME = "stable_device_key_v1"
         private const val MAX_SKIP_WINDOW = 50
         private const val MAX_NONCE_HISTORY = 500
     }

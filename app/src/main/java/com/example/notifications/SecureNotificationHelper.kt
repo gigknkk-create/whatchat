@@ -53,10 +53,11 @@ class SecureNotificationHelper(private val context: Context) {
             ).apply {
                 description = "Alerts for new end-to-end encrypted messages"
                 enableVibration(true)
+                vibrationPattern = longArrayOf(0, 250, 150, 250)
                 setShowBadge(true)
                 enableLights(true)
                 lightColor = 0xFF00A884.toInt()
-                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
 
             val callChannel = NotificationChannel(
@@ -291,7 +292,8 @@ class SecureNotificationHelper(private val context: Context) {
             .setContentText(content)
             .setStyle(messagingStyle)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setNumber(unreadCount)
             .setColor(0xFF00A884.toInt()) // Emerald WhatsApp Accent

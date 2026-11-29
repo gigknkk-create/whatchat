@@ -1055,6 +1055,21 @@ class SecureChatViewModel(
         }
     }
 
+    fun deleteAllServerMessages() {
+        viewModelScope.launch(Dispatchers.IO) {
+            showSnackbar("Deleting all messages from server...")
+            val convIds = (conversationItems.value as? UiState.Success)?.data
+                ?.map { it.conversation.id }
+                .orEmpty()
+            val result = repository.deleteAllServerMessages(convIds)
+            if (result.isSuccess) {
+                showSnackbar("All messages deleted from server (${result.getOrDefault(0)} removed).")
+            } else {
+                showSnackbar("Failed to delete messages: ${result.exceptionOrNull()?.message ?: "Unknown error"}")
+            }
+        }
+    }
+
     fun reportUser(reportedUid: String, reason: String, conversationId: String?) {
         viewModelScope.launch {
             repository.reportUser(reportedUid, reason, conversationId)

@@ -485,10 +485,10 @@ class SecureChatSessionCoordinator(
                 _localIdentity.value = identity
                 if (identity != null) {
                     val prefs = appContext.getSharedPreferences("whatchat_crypto_migration", Context.MODE_PRIVATE)
-                    if (!prefs.getBoolean("migrated_v15_3dh_clean", false)) {
-                        Log.i(TAG, "Migrating crypto sessions to clean 3-DH...")
+                    if (!prefs.getBoolean("migrated_v16_sessions_clean", false)) {
+                        Log.i(TAG, "Migrating crypto sessions to clean v16 baseline...")
                         repository.e2ee.resetAllSessions(uid)
-                        prefs.edit().putBoolean("migrated_v15_3dh_clean", true).apply()
+                        prefs.edit().putBoolean("migrated_v16_sessions_clean", true).apply()
                     }
                     runCatching { repository.ensureLocalKeysPublished() }.onFailure { e ->
                         Log.w(TAG, "Failed to publish public keys on session start: ${e.message}")

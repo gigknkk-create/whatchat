@@ -1,9 +1,11 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -24,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
@@ -93,6 +96,7 @@ fun SettingsScreen(
     onRotateSignedPreKey: () -> Unit,
     onReplenishPreKeys: () -> Unit,
     onUnblockUser: (String) -> Unit,
+    onDeleteAllServerMessages: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -115,6 +119,20 @@ fun SettingsScreen(
             onUpdateSettings(null, null, null, true, null, null, null)
         }
     }
+
+    // Battery optimization exemption launcher (critical for MIUI/HyperOS background notifications)
+    val batteryOptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { /* Result handled silently — OS controls battery state */ }
+
+    val pm = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
+    val isIgnoringBattery = remember(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+        } else true
+    }
+
+    var showDeleteMessagesDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -327,6 +345,44 @@ fun SettingsScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
 
+        // Battery optimization prompt for MIUI/HyperOS/ColorOS background notifications
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isIgnoringBattery) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            runCatching {
+                                batteryOptLauncher.launch(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                )
+                            }
+                        }
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("🔔 Background notifications blocked", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            text = "Tap here to fix — required on Redmi/MIUI/HyperOS to receive messages when app is killed",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Text(
+                        text = "Fix now",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+        }
+
         // Appearance
         item {
             SettingsSectionLabel("Appearance")
@@ -496,6 +552,36 @@ fun SettingsScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable { showDeleteMessagesDialog = true }
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Delete all messages from server",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "Permanently removes all encrypted messages. Contacts are kept.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .clickable(onClick = onSignOut)
                     .padding(horizontal = 20.dp, vertical = 18.dp)
                     .testTag("sign_out_button"),
@@ -515,6 +601,29 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    if (showDeleteMessagesDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteMessagesDialog = false },
+            title = { Text("Delete all messages?") },
+            text = {
+                Text("This will permanently delete all messages from the server across all chats. Your contacts and account will be untouched. This cannot be undone.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeleteAllServerMessages()
+                        showDeleteMessagesDialog = false
+                    }
+                ) {
+                    Text("Delete all", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteMessagesDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showEditProfileDialog) {
