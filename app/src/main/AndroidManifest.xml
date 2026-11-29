@@ -73,6 +73,10 @@
             android:exported="false" />
 
         <receiver
+            android:name=".service.NotificationActionReceiver"
+            android:exported="false" />
+
+        <receiver
             android:name=".service.BootAndPackageReceiver"
             android:exported="true">
             <intent-filter>

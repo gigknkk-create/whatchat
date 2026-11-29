@@ -12,10 +12,12 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
+import androidx.core.app.RemoteInput
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.service.CallActionReceiver
+import com.example.service.NotificationActionReceiver
 
 /**
  * Manages Android notification channels, CallStyle incoming/ongoing call notifications with
@@ -51,6 +53,10 @@ class SecureNotificationHelper(private val context: Context) {
             ).apply {
                 description = "Alerts for new end-to-end encrypted messages"
                 enableVibration(true)
+                setShowBadge(true)
+                enableLights(true)
+                lightColor = 0xFF00A884.toInt()
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
 
             val callChannel = NotificationChannel(
@@ -202,26 +208,116 @@ class SecureNotificationHelper(private val context: Context) {
         )
     }
 
+    private fun createDirectReplyPendingIntent(conversationId: String, peerUid: String): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DIRECT_REPLY
+            putExtra(EXTRA_CONVERSATION_ID, conversationId)
+            putExtra(EXTRA_PEER_UID, peerUid)
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            (conversationId.hashCode() * 31) + 11,
+            intent,
+            flags
+        )
+    }
+
+    private fun createMarkReadPendingIntent(conversationId: String): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_MARK_READ
+            putExtra(EXTRA_CONVERSATION_ID, conversationId)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            (conversationId.hashCode() * 31) + 12,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun showNewMessageNotification(
         conversationId: String,
         senderName: String,
         decryptedPreview: String,
-        showPreview: Boolean
+        showPreview: Boolean,
+        peerUid: String = "",
+        unreadCount: Int = 1
     ) {
         if (!canPostNotifications()) return
         val content = if (showPreview) decryptedPreview else "New end-to-end encrypted message"
+
+        val userPerson = Person.Builder()
+            .setName("You")
+            .build()
+
+        val senderPerson = Person.Builder()
+            .setName(senderName)
+            .setKey(peerUid.ifBlank { conversationId })
+            .build()
+
+        val messagingStyle = NotificationCompat.MessagingStyle(userPerson)
+            .setConversationTitle(senderName)
+            .addMessage(content, System.currentTimeMillis(), senderPerson)
+
+        val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
+            .setLabel("Reply")
+            .build()
+
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_send,
+            "Reply",
+            createDirectReplyPendingIntent(conversationId, peerUid)
+        )
+            .addRemoteInput(remoteInput)
+            .setAllowGeneratedReplies(true)
+            .build()
+
+        val markReadAction = NotificationCompat.Action.Builder(
+            0,
+            "Mark as read",
+            createMarkReadPendingIntent(conversationId)
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_MARK_AS_READ)
+            .build()
+
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(senderName)
             .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(content))
+            .setStyle(messagingStyle)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setNumber(unreadCount)
+            .setColor(0xFF00A884.toInt()) // Emerald WhatsApp Accent
             .setAutoCancel(true)
             .setContentIntent(openConversationPendingIntent(conversationId))
+            .addAction(replyAction)
+            .addAction(markReadAction)
+            .setGroup(GROUP_MESSAGES)
             .build()
+
         try {
-            NotificationManagerCompat.from(context).notify(conversationId.hashCode(), notification)
+            val nm = NotificationManagerCompat.from(context)
+            nm.notify(conversationId.hashCode(), notification)
+
+            val summaryNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setStyle(
+                    NotificationCompat.InboxStyle()
+                        .setSummaryText("WhatChat")
+                )
+                .setGroup(GROUP_MESSAGES)
+                .setGroupSummary(true)
+                .setAutoCancel(true)
+                .setColor(0xFF00A884.toInt())
+                .build()
+            nm.notify(SUMMARY_NOTIFICATION_ID, summaryNotification)
         } catch (_: SecurityException) {
         }
     }
@@ -411,6 +507,13 @@ class SecureNotificationHelper(private val context: Context) {
 
         const val NOTIFICATION_ID_BG_SERVICE = 101
         const val NOTIFICATION_ID_ONGOING_CALL = 102
+        const val SUMMARY_NOTIFICATION_ID = 10001
+        const val GROUP_MESSAGES = "com.example.whatchat.MESSAGES"
+
+        const val KEY_TEXT_REPLY = "key_text_reply"
+        const val ACTION_DIRECT_REPLY = "com.example.action.DIRECT_REPLY"
+        const val ACTION_MARK_READ = "com.example.action.MARK_READ"
+        const val EXTRA_PEER_UID = "extra_peer_uid"
 
         const val EXTRA_CONVERSATION_ID = "extra_conversation_id"
         const val EXTRA_CALL_ID = "extra_call_id"

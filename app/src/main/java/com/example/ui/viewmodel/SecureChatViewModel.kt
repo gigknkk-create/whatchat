@@ -351,6 +351,7 @@ class SecureChatViewModel(
         _selectedConversationId.value = conversationId
         _selectedTab.value = MainTab.CHATS
         coordinator.setVisibleConversationId(conversationId)
+        coordinator.markConversationAsReadInMemory(conversationId)
         messagesJob?.cancel()
 
         val memoryCached = coordinator.localCache?.getMemoryMessages(currentUserId, conversationId)

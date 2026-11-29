@@ -302,6 +302,43 @@ class SecureChatSessionCoordinator(
         }
     }
 
+    fun markConversationAsReadInMemory(conversationId: String) {
+        val uid = activeUserUid ?: auth.currentUser?.uid ?: return
+        val currentPrefs = _chatPreferences.value.toMutableMap()
+        val existing = currentPrefs[conversationId]
+        if (existing != null && existing.unreadCount > 0L) {
+            currentPrefs[conversationId] = existing.copy(unreadCount = 0L)
+            _chatPreferences.value = currentPrefs
+            localCache?.saveChatPreferences(uid, currentPrefs)
+        }
+    }
+
+    suspend fun markConversationAsRead(conversationId: String) {
+        val uid = activeUserUid ?: auth.currentUser?.uid ?: return
+        markConversationAsReadInMemory(conversationId)
+        val messages = repository.getMessagesForConversation(conversationId, uid).getOrNull().orEmpty()
+        val unreadIds = messages.filter { it.senderUid != uid && it.status != "READ" && !it.deleted }.map { it.id }
+        if (unreadIds.isNotEmpty()) {
+            repository.markMessagesAsRead(conversationId, unreadIds)
+        }
+        repository.upsertChatPreference(conversationId, unreadCount = 0L, hidden = false)
+        notificationHelper.cancelConversationNotification(conversationId)
+    }
+
+    suspend fun sendDirectReply(conversationId: String, peerUid: String, replyText: String) {
+        val uid = activeUserUid ?: auth.currentUser?.uid ?: return
+        val ensure = repository.ensureConversationExists(uid, peerUid, skipIfKnown = true)
+        if (ensure.isFailure) return
+        val payload = MessagePayload(text = replyText)
+        repository.sendEncryptedMessage(
+            conversationId = conversationId,
+            peerUid = peerUid,
+            payload = payload,
+            messageKind = "TEXT"
+        )
+        markConversationAsRead(conversationId)
+    }
+
     fun onAppForegroundStateChanged(inForeground: Boolean) {
         _isAppInForeground.value = inForeground
         presenceHeartbeatJob?.cancel()
@@ -711,16 +748,26 @@ class SecureChatSessionCoordinator(
                 repository.markMessagesAsDelivered(conversationId, toMarkDelivered)
             }
 
+            val targetUnread = totalUnread.toLong()
+            val currentPref = _chatPreferences.value[conversationId] ?: pref
+            val currentUnread = currentPref?.unreadCount ?: 0L
+            if (currentUnread != targetUnread) {
+                val currentPrefs = _chatPreferences.value.toMutableMap()
+                val existingPref = currentPrefs[conversationId] ?: ChatPreference(id = conversationId, conversationId = conversationId)
+                val updatedPref = existingPref.copy(unreadCount = targetUnread)
+                currentPrefs[conversationId] = updatedPref
+                _chatPreferences.value = currentPrefs
+                localCache?.saveChatPreferences(uid, currentPrefs)
+
+                repository.upsertChatPreference(
+                    conversationId = conversationId,
+                    unreadCount = targetUnread,
+                    hidden = false
+                )
+            }
+
             if (newlyNotifiable.isNotEmpty()) {
                 saveNotifiedMessageIds(uid, alreadyNotified)
-                val targetUnread = totalUnread.toLong()
-                if (targetUnread > 0L && pref?.unreadCount != targetUnread) {
-                    repository.upsertChatPreference(
-                        conversationId = conversationId,
-                        unreadCount = targetUnread,
-                        hidden = false
-                    )
-                }
 
                 if (!(_isAppInForeground.value && _visibleConversationId.value == conversationId)) {
                     val senderName = resolvePeerDisplayName(peerUid)
@@ -734,7 +781,9 @@ class SecureChatSessionCoordinator(
                         conversationId = conversationId,
                         senderName = senderName,
                         decryptedPreview = previewText,
-                        showPreview = showPreview
+                        showPreview = showPreview,
+                        peerUid = peerUid,
+                        unreadCount = targetUnread.toInt().coerceAtLeast(1)
                     )
                 }
             }

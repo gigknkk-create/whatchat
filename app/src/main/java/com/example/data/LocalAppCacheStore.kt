@@ -169,7 +169,7 @@ class LocalAppCacheStore(
         val result = HashMap<String, ChatPreference>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val cid = o.optString("conversationId")
+            val cid = o.optString("conversationId").ifBlank { o.optString("id") }
             if (cid.isBlank()) continue
             result[cid] = ChatPreference(
                 id = cid,
@@ -179,7 +179,8 @@ class LocalAppCacheStore(
                 muted = o.optBoolean("muted", false),
                 hidden = o.optBoolean("hidden", false),
                 unreadCount = o.optLong("unreadCount", 0L),
-                clearedAtMillis = o.optLong("clearedAtMillis", 0L)
+                clearedAtMillis = o.optLong("clearedAtMillis", 0L),
+                disappearingSeconds = o.optLong("disappearingSeconds", 0L)
             )
         }
         return result
@@ -188,16 +189,21 @@ class LocalAppCacheStore(
     fun saveChatPreferences(uid: String, prefs: Map<String, ChatPreference>) {
         val arr = VaultJsonArray()
         prefs.values.forEach { p ->
-            arr.put(
-                VaultJsonObject()
-                    .put("conversationId", p.conversationId)
-                    .put("pinned", p.pinned)
-                    .put("archived", p.archived)
-                    .put("muted", p.muted)
-                    .put("hidden", p.hidden)
-                    .put("unreadCount", p.unreadCount)
-                    .put("clearedAtMillis", p.clearedAtMillis)
-            )
+            val cid = p.conversationId.ifBlank { p.id }
+            if (cid.isNotBlank()) {
+                arr.put(
+                    VaultJsonObject()
+                        .put("id", cid)
+                        .put("conversationId", cid)
+                        .put("pinned", p.pinned)
+                        .put("archived", p.archived)
+                        .put("muted", p.muted)
+                        .put("hidden", p.hidden)
+                        .put("unreadCount", p.unreadCount)
+                        .put("clearedAtMillis", p.clearedAtMillis)
+                        .put("disappearingSeconds", p.disappearingSeconds)
+                )
+            }
         }
         vault.writeJson(uid, KEY_CHAT_PREFS, VaultJsonObject().put("items", arr))
     }

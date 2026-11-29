@@ -732,8 +732,11 @@ class SecureChatRepository(
             db.collection("users").document(uid).collection("chat_prefs")
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(ChatPreference::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .associateBy { it.conversationId }
+                    snap.documents.mapNotNull { doc ->
+                        val pref = doc.toObject(ChatPreference::class.java) ?: return@mapNotNull null
+                        val effectiveId = pref.conversationId.ifBlank { doc.id }
+                        pref.copy(id = effectiveId, conversationId = effectiveId)
+                    }.associateBy { it.conversationId }
                 }
                 .catch { error ->
                     logStreamErrorIfActive(uid, error, OperationType.LIST, path)
@@ -772,7 +775,10 @@ class SecureChatRepository(
                 )
                 ref.set(payload).await()
             } else {
-                val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+                val updates = mutableMapOf<String, Any>(
+                    "conversationId" to conversationId,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
                 pinned?.let { updates["pinned"] = it }
                 archived?.let { updates["archived"] = it }
                 muted?.let { updates["muted"] = it }

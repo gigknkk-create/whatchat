@@ -57,9 +57,9 @@ jobs:
       - name: Copy & Rename APK
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v1.0.10.apk
-          sha256sum build-output/whatchat-v1.0.10.apk > build-output/whatchat-v1.0.10.apk.sha256
-          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.10.apk)"
+          cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v1.0.11.apk
+          sha256sum build-output/whatchat-v1.0.11.apk > build-output/whatchat-v1.0.11.apk.sha256
+          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.11.apk)"
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
@@ -71,26 +71,25 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v1.0.10
-          name: "WhatChat v1.0.10 — Chat App Icon, Smart Notifications & Disappearing Messages"
+          tag_name: v1.0.11
+          name: "WhatChat v1.0.11 — Reliable Unread Badges & WhatsApp MessagingStyle Notifications"
           body: |
-            ### WhatChat v1.0.10 — Chat App Icon, Smart Notifications & Disappearing Messages
+            ### WhatChat v1.0.11 — Reliable Unread Badges & WhatsApp MessagingStyle Notifications
 
-            #### What's New in v1.0.10:
-            - **Authentic Chatting App Icon:** Redesigned app launcher icon with a lush emerald chat speech bubble, curved talk tail, and telephone handset across all Android adaptive vector layers and full mipmap densities.
-            - **Spam-Free Notification Engine:** Completely eliminated fake/phantom missed call notifications. Background service is now completely silent (MIN importance), and missed call alerts only trigger for genuine, fresh ringing calls that were not answered or dismissed.
-            - **Disappearing Messages (3-Dots Menu):** Configure auto-delete timers (2 minutes after seen, 24 hours, 7 days, or Off) via the 3-dots overflow menu.
-            - **Scroll-Up Auto-Delete & 2-Min Timer:** Seen messages disappear permanently when scrolled off the top of the screen or after 2 minutes.
-            - **Avatar Timer Badge & In-Chat Notice:** Contact avatar shows a subtle timer badge and an in-chat pill banner informs both users when disappearing messages are enabled.
-            - **Login Screen Chat Branding:** Updated login screen logo to a modern chat bubble icon instead of a padlock.
+            #### What's New in v1.0.11:
+            - **Reliable Unread Message Badges:** Fixed unread count badge flickering and disappearance ("turant bhag jaa rha h"). Unread message counters on chat list items and the bottom navigation bar now persist accurately in local encrypted vault and Firestore, only clearing when the user actually enters the conversation.
+            - **WhatsApp & Telegram-Grade Background Notifications:** Upgraded notification engine to Android native `NotificationCompat.MessagingStyle` with conversation grouping, sender avatars, and multi-message thread stacking.
+            - **Direct Inline Reply (RemoteInput):** Reply to incoming messages directly from the notification shade without having to launch or switch into the app.
+            - **Instant "Mark as Read" Action:** Mark messages read with a single tap directly on the notification card, updating unread counters and sync states immediately.
+            - **WhatsApp Emerald Theme Integration & Badges:** Heads-up notifications use emerald accents and native notification number badges for total parity with WhatsApp and Telegram.
 
             **SHA256 Checksum:**
             ```
-            $(cat build-output/whatchat-v1.0.10.apk.sha256)
+            $(cat build-output/whatchat-v1.0.11.apk.sha256)
             ```
           files: |
-            build-output/whatchat-v1.0.10.apk
-            build-output/whatchat-v1.0.10.apk.sha256
+            build-output/whatchat-v1.0.11.apk
+            build-output/whatchat-v1.0.11.apk.sha256
           draft: false
           prerelease: false
         env:
