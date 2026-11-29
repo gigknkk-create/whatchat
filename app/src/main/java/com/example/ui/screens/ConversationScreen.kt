@@ -132,6 +132,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -864,6 +865,12 @@ private fun MessageListPane(
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialLastIdx)
 
+    var initialScrolled by remember(conversationId) {
+        mutableStateOf((messagesState as? UiState.Success)?.data?.isNotEmpty() == true)
+    }
+    var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
+    var stickToBottom by remember(conversationId) { mutableStateOf(true) }
+
     LaunchedEffect(isPeerTyping) {
         if (isPeerTyping && stickToBottom) {
             val total = listState.layoutInfo.totalItemsCount
@@ -872,11 +879,6 @@ private fun MessageListPane(
             }
         }
     }
-    var initialScrolled by remember(conversationId) {
-        mutableStateOf((messagesState as? UiState.Success)?.data?.isNotEmpty() == true)
-    }
-    var prevViewportHeight by remember(conversationId) { mutableIntStateOf(0) }
-    var stickToBottom by remember(conversationId) { mutableStateOf(true) }
 
     LaunchedEffect(listState, conversationId) {
         snapshotFlow {
