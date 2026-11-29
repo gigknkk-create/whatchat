@@ -84,6 +84,8 @@ class SecureBackgroundService : Service() {
             } else {
                 Log.w(TAG, "Failed to promote SecureBackgroundService: ${e.message}")
             }
+            BackgroundWatchdogJobService.schedulePeriodic(applicationContext)
+            BackgroundWatchdogJobService.scheduleImmediateRetry(applicationContext)
             stopSelf()
         }
     }
@@ -92,16 +94,20 @@ class SecureBackgroundService : Service() {
         private const val TAG = "SecureBgService"
 
         fun start(context: Context) {
-            if (Firebase.auth.currentUser == null) return
-            val intent = Intent(context.applicationContext, SecureBackgroundService::class.java)
+            val appCtx = context.applicationContext
+            if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) return
+            BackgroundWatchdogJobService.schedulePeriodic(appCtx)
+            val intent = Intent(appCtx, SecureBackgroundService::class.java)
             try {
-                ContextCompat.startForegroundService(context.applicationContext, intent)
+                ContextCompat.startForegroundService(appCtx, intent)
             } catch (e: Exception) {
                 Log.w(TAG, "startForegroundService failed: ${e.message}")
+                BackgroundWatchdogJobService.scheduleImmediateRetry(appCtx)
             }
         }
 
         fun stop(context: Context) {
+            BackgroundWatchdogJobService.cancelAll(context.applicationContext)
             try {
                 context.applicationContext.stopService(
                     Intent(context.applicationContext, SecureBackgroundService::class.java)

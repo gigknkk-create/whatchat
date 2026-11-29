@@ -32,7 +32,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         val replyText = remoteInput?.getCharSequence(SecureNotificationHelper.KEY_TEXT_REPLY)?.toString()?.trim()
                         val peerUid = intent.getStringExtra(SecureNotificationHelper.EXTRA_PEER_UID) ?: ""
                         if (!replyText.isNullOrBlank() && peerUid.isNotBlank()) {
-                            coordinator.sendDirectReply(conversationId, peerUid, replyText)
+                            val sent = coordinator.sendDirectReply(conversationId, peerUid, replyText)
+                            if (!sent) {
+                                // Ensure notification stays dismissed/cleaned or user can open chat
+                                coordinator.markConversationAsReadInMemory(conversationId)
+                            }
                         }
                     }
                     SecureNotificationHelper.ACTION_MARK_READ -> {

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
@@ -18,6 +19,12 @@ import com.example.MainActivity
 import com.example.R
 import com.example.service.CallActionReceiver
 import com.example.service.NotificationActionReceiver
+import java.util.concurrent.ConcurrentHashMap
+
+data class NotificationMessageItem(
+    val text: String,
+    val timestampMillis: Long
+)
 
 /**
  * Manages Android notification channels, CallStyle incoming/ongoing call notifications with
@@ -25,6 +32,8 @@ import com.example.service.NotificationActionReceiver
  * service notifications.
  */
 class SecureNotificationHelper(private val context: Context) {
+
+    private val conversationMessageHistory = ConcurrentHashMap<String, MutableList<NotificationMessageItem>>()
 
     init {
         ensureChannels()
@@ -115,6 +124,11 @@ class SecureNotificationHelper(private val context: Context) {
         }
     }
 
+    fun isIgnoringBatteryOptimizations(): Boolean {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
+    }
+
     fun buildBackgroundServiceNotification(): Notification {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -202,7 +216,7 @@ class SecureNotificationHelper(private val context: Context) {
         }
         return PendingIntent.getActivity(
             context,
-            conversationId.hashCode(),
+            conversationNotificationId(conversationId),
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -221,7 +235,7 @@ class SecureNotificationHelper(private val context: Context) {
         }
         return PendingIntent.getBroadcast(
             context,
-            (conversationId.hashCode() * 31) + 11,
+            (conversationNotificationId(conversationId) * 31) + 11,
             intent,
             flags
         )
@@ -234,7 +248,7 @@ class SecureNotificationHelper(private val context: Context) {
         }
         return PendingIntent.getBroadcast(
             context,
-            (conversationId.hashCode() * 31) + 12,
+            (conversationNotificationId(conversationId) * 31) + 12,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -246,10 +260,40 @@ class SecureNotificationHelper(private val context: Context) {
         decryptedPreview: String,
         showPreview: Boolean,
         peerUid: String = "",
-        unreadCount: Int = 1
+        unreadCount: Int = 1,
+        newMessages: List<NotificationMessageItem> = emptyList()
     ) {
         if (!canPostNotifications()) return
-        val content = if (showPreview) decryptedPreview else "New end-to-end encrypted message"
+        val incomingItems = if (newMessages.isNotEmpty()) {
+            newMessages
+        } else {
+            listOf(NotificationMessageItem(decryptedPreview, System.currentTimeMillis()))
+        }
+
+        val displayItems = if (showPreview) {
+            val history = conversationMessageHistory.getOrPut(conversationId) { mutableListOf() }
+            synchronized(history) {
+                incomingItems.forEach { item ->
+                    if (history.none { it.text == item.text && it.timestampMillis == item.timestampMillis }) {
+                        history.add(item)
+                    }
+                }
+                while (history.size > MAX_THREAD_MESSAGES) {
+                    history.removeAt(0)
+                }
+                history.toList()
+            }
+        } else {
+            conversationMessageHistory.remove(conversationId)
+            val label = if (unreadCount > 1) {
+                "$unreadCount new end-to-end encrypted messages"
+            } else {
+                "New end-to-end encrypted message"
+            }
+            listOf(NotificationMessageItem(label, incomingItems.last().timestampMillis))
+        }
+
+        val latestText = displayItems.last().text
 
         val userPerson = Person.Builder()
             .setName("You")
@@ -262,7 +306,9 @@ class SecureNotificationHelper(private val context: Context) {
 
         val messagingStyle = NotificationCompat.MessagingStyle(userPerson)
             .setConversationTitle(senderName)
-            .addMessage(content, System.currentTimeMillis(), senderPerson)
+        displayItems.forEach { item ->
+            messagingStyle.addMessage(item.text, item.timestampMillis, senderPerson)
+        }
 
         val remoteInput = RemoteInput.Builder(KEY_TEXT_REPLY)
             .setLabel("Reply")
@@ -288,7 +334,7 @@ class SecureNotificationHelper(private val context: Context) {
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(senderName)
-            .setContentText(content)
+            .setContentText(latestText)
             .setStyle(messagingStyle)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -304,13 +350,20 @@ class SecureNotificationHelper(private val context: Context) {
 
         try {
             val nm = NotificationManagerCompat.from(context)
-            nm.notify(conversationId.hashCode(), notification)
+            val notifId = conversationNotificationId(conversationId)
+            nm.notify(notifId, notification)
 
+            val activeMessageCount = countActiveMessageNotifications().coerceAtLeast(1)
+            val summaryText = if (activeMessageCount == 1) {
+                "1 unread chat"
+            } else {
+                "$activeMessageCount unread chats"
+            }
             val summaryNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setStyle(
                     NotificationCompat.InboxStyle()
-                        .setSummaryText("WhatChat")
+                        .setSummaryText(summaryText)
                 )
                 .setGroup(GROUP_MESSAGES)
                 .setGroupSummary(true)
@@ -485,7 +538,42 @@ class SecureNotificationHelper(private val context: Context) {
     }
 
     fun cancelConversationNotification(conversationId: String) {
-        cancelNotification(conversationId.hashCode())
+        conversationMessageHistory.remove(conversationId)
+        cancelNotification(conversationNotificationId(conversationId))
+        cancelSummaryIfNoActiveMessages()
+    }
+
+    fun clearAllMessageNotifications() {
+        conversationMessageHistory.clear()
+        val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        runCatching {
+            sysNm.activeNotifications
+                .filter { sbn ->
+                    sbn.id == SUMMARY_NOTIFICATION_ID ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            sbn.notification.channelId == CHANNEL_MESSAGES) ||
+                        sbn.notification.group == GROUP_MESSAGES
+                }
+                .forEach { sbn -> sysNm.cancel(sbn.id) }
+        }
+    }
+
+    private fun countActiveMessageNotifications(): Int {
+        val sysNm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return 0
+        return runCatching {
+            sysNm.activeNotifications.count { sbn ->
+                sbn.id != SUMMARY_NOTIFICATION_ID &&
+                    (sbn.notification.group == GROUP_MESSAGES ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                            sbn.notification.channelId == CHANNEL_MESSAGES))
+            }
+        }.getOrDefault(0)
+    }
+
+    private fun cancelSummaryIfNoActiveMessages() {
+        if (countActiveMessageNotifications() == 0) {
+            cancelNotification(SUMMARY_NOTIFICATION_ID)
+        }
     }
 
     fun cancelNotification(id: Int) {
@@ -494,6 +582,9 @@ class SecureNotificationHelper(private val context: Context) {
         } catch (_: Exception) {
         }
     }
+
+    fun conversationNotificationId(conversationId: String): Int =
+        ((conversationId.hashCode() and 0x7FFFFFFF) % 1_000_000) + 20_000
 
     private fun callNotificationId(callId: String): Int =
         (callId.hashCode() and 0x7FFFFFFF).coerceAtLeast(1000)
@@ -508,6 +599,7 @@ class SecureNotificationHelper(private val context: Context) {
         const val NOTIFICATION_ID_BG_SERVICE = 101
         const val NOTIFICATION_ID_ONGOING_CALL = 102
         const val SUMMARY_NOTIFICATION_ID = 10001
+        const val MAX_THREAD_MESSAGES = 6
         const val GROUP_MESSAGES = "com.example.whatchat.MESSAGES"
 
         const val KEY_TEXT_REPLY = "key_text_reply"

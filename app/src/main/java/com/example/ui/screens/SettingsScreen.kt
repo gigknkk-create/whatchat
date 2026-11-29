@@ -97,8 +97,12 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val canFullScreen = remember(context) {
-        SecureNotificationHelper(context).canUseFullScreenIntent()
+    val notificationHelper = remember(context) { SecureNotificationHelper(context) }
+    val canFullScreen = remember(notificationHelper) {
+        notificationHelper.canUseFullScreenIntent()
+    }
+    var isIgnoringBattery by remember(notificationHelper) {
+        mutableStateOf(notificationHelper.isIgnoringBatteryOptimizations())
     }
     var showEditProfileDialog by remember { mutableStateOf(false) }
 
@@ -297,14 +301,36 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:${context.packageName}")
+                        val launchedDirect = if (!isIgnoringBattery) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
                                 )
-                            )
+                            }.isSuccess
+                        } else {
+                            false
                         }
+                        if (!launchedDirect) {
+                            val openedList = runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }.isSuccess
+                            if (!openedList) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        isIgnoringBattery = notificationHelper.isIgnoringBatteryOptimizations()
                     }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -313,13 +339,17 @@ fun SettingsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Battery usage", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = "Set to Unrestricted for reliable calls",
+                        text = if (isIgnoringBattery) {
+                            "Unrestricted · Reliable after reboot & instant calls"
+                        } else {
+                            "Optimized · Tap to allow unrestricted background access"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Text(
-                    text = "Open",
+                    text = if (isIgnoringBattery) "Manage" else "Allow",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )

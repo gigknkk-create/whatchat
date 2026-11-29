@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -25,9 +26,11 @@ import com.example.data.UiState
 import com.example.data.UserContact
 import com.example.data.UserDevice
 import com.example.data.UserPrivate
+import com.example.notifications.NotificationMessageItem
 import com.example.notifications.SecureNotificationHelper
 import com.example.service.CallForegroundService
 import com.example.service.SecureBackgroundService
+import com.example.service.TelecomCallHelper
 import com.example.webrtc.CallTonePlayer
 import com.example.webrtc.WebRtcCallManager
 import com.google.firebase.Firebase
@@ -220,17 +223,25 @@ class SecureChatSessionCoordinator(
     }
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        @Volatile
+        private var lastLostAtMillis: Long = 0L
+
         override fun onAvailable(network: Network) {
             val wasOffline = !_isNetworkAvailable.value
             _isNetworkAvailable.value = true
             if (wasOffline) {
+                val offlineDurationMs = if (lastLostAtMillis > 0L) System.currentTimeMillis() - lastLostAtMillis else 0L
                 scope.launch {
                     repository.refreshNetworkConnection()
                     val uid = activeUserUid ?: return@launch
                     launch(Dispatchers.IO) {
                         runCatching { repository.ensureLocalKeysPublished() }
                     }
-                    if (_activeCall.value == null && (_userPrivateState.value is UiState.Error || _rawConversations.value is UiState.Error)) {
+                    val needsRestart = _userPrivateState.value is UiState.Error ||
+                        _rawConversations.value is UiState.Error ||
+                        userSessionJob?.isActive != true ||
+                        offlineDurationMs > 5_000L
+                    if (_activeCall.value == null && needsRestart) {
                         restartSessionListeners(uid)
                     } else if (_isAppInForeground.value) {
                         launch(Dispatchers.IO) { repository.updatePresence(true) }
@@ -240,21 +251,33 @@ class SecureChatSessionCoordinator(
         }
 
         override fun onLost(network: Network) {
-            _isNetworkAvailable.value = checkCurrentNetworkAvailable()
+            val online = checkCurrentNetworkAvailable()
+            if (!online) {
+                lastLostAtMillis = System.currentTimeMillis()
+            }
+            _isNetworkAvailable.value = online
         }
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
             val online = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             val wasOffline = !_isNetworkAvailable.value
+            if (!online && !wasOffline) {
+                lastLostAtMillis = System.currentTimeMillis()
+            }
             _isNetworkAvailable.value = online
             if (online && wasOffline) {
+                val offlineDurationMs = if (lastLostAtMillis > 0L) System.currentTimeMillis() - lastLostAtMillis else 0L
                 scope.launch {
                     repository.refreshNetworkConnection()
                     val uid = activeUserUid ?: return@launch
                     launch(Dispatchers.IO) {
                         runCatching { repository.ensureLocalKeysPublished() }
                     }
-                    if (_activeCall.value == null && (_userPrivateState.value is UiState.Error || _rawConversations.value is UiState.Error)) {
+                    val needsRestart = _userPrivateState.value is UiState.Error ||
+                        _rawConversations.value is UiState.Error ||
+                        userSessionJob?.isActive != true ||
+                        offlineDurationMs > 5_000L
+                    if (_activeCall.value == null && needsRestart) {
                         restartSessionListeners(uid)
                     }
                 }
@@ -277,10 +300,20 @@ class SecureChatSessionCoordinator(
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
-    fun ensureListeningForCurrentUser() {
+    fun ensureListeningForCurrentUser(forceRefreshNetwork: Boolean = false) {
         val uid = auth.currentUser?.uid
         scope.launch {
+            if (forceRefreshNetwork && uid != null) {
+                repository.refreshNetworkConnection()
+            }
             handleAuthUserChanged(uid)
+            if (forceRefreshNetwork && uid != null && _activeCall.value == null &&
+                (userSessionJob?.isActive != true ||
+                    _userPrivateState.value is UiState.Error ||
+                    _rawConversations.value is UiState.Error)
+            ) {
+                restartSessionListeners(uid)
+            }
         }
     }
 
@@ -331,18 +364,22 @@ class SecureChatSessionCoordinator(
         notificationHelper.cancelConversationNotification(conversationId)
     }
 
-    suspend fun sendDirectReply(conversationId: String, peerUid: String, replyText: String) {
-        val uid = activeUserUid ?: auth.currentUser?.uid ?: return
+    suspend fun sendDirectReply(conversationId: String, peerUid: String, replyText: String): Boolean {
+        val uid = activeUserUid ?: auth.currentUser?.uid ?: return false
         val ensure = repository.ensureConversationExists(uid, peerUid, skipIfKnown = true)
-        if (ensure.isFailure) return
+        if (ensure.isFailure) return false
         val payload = MessagePayload(text = replyText)
-        repository.sendEncryptedMessage(
+        val result = repository.sendEncryptedMessage(
             conversationId = conversationId,
             peerUid = peerUid,
             payload = payload,
             messageKind = "TEXT"
         )
-        markConversationAsRead(conversationId)
+        if (result.isSuccess) {
+            markConversationAsRead(conversationId)
+            return true
+        }
+        return false
     }
 
     fun onAppForegroundStateChanged(inForeground: Boolean) {
@@ -433,9 +470,11 @@ class SecureChatSessionCoordinator(
             _profileCache.value = emptyMap()
             SecureBackgroundService.stop(appContext)
             CallForegroundService.stop(appContext)
+            notificationHelper.clearAllMessageNotifications()
             return
         }
 
+        TelecomCallHelper.ensurePhoneAccountRegistered(appContext)
         _userPrivateState.value = UiState.Loading
         _rawConversations.value = UiState.Loading
         _trustedLoaded.value = false
@@ -787,19 +826,25 @@ class SecureChatSessionCoordinator(
 
                 if (!(_isAppInForeground.value && _visibleConversationId.value == conversationId)) {
                     val senderName = resolvePeerDisplayName(peerUid)
-                    val (latestEnc, latestPayload) = newlyNotifiable.last()
-                    val previewText = BackgroundNotificationPolicy.formatMessageNotificationPreview(
-                        messageKind = latestEnc.messageKind,
-                        plaintext = latestPayload.text,
-                        attachmentFileName = latestPayload.attachment?.fileName
-                    )
+                    val notificationItems = newlyNotifiable.map { (enc, payload) ->
+                        val preview = BackgroundNotificationPolicy.formatMessageNotificationPreview(
+                            messageKind = enc.messageKind,
+                            plaintext = payload.text,
+                            attachmentFileName = payload.attachment?.fileName
+                        )
+                        NotificationMessageItem(
+                            text = preview,
+                            timestampMillis = enc.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+                        )
+                    }
                     notificationHelper.showNewMessageNotification(
                         conversationId = conversationId,
                         senderName = senderName,
-                        decryptedPreview = previewText,
+                        decryptedPreview = notificationItems.last().text,
                         showPreview = showPreview,
                         peerUid = peerUid,
-                        unreadCount = targetUnread.toInt().coerceAtLeast(1)
+                        unreadCount = targetUnread.toInt().coerceAtLeast(1),
+                        newMessages = notificationItems
                     )
                 }
             }
@@ -879,6 +924,13 @@ class SecureChatSessionCoordinator(
                     scope.launch {
                         runWithShortWakeLock("InstantVoiceConnect") {
                             if (!_isAppInForeground.value) {
+                                TelecomCallHelper.registerIncomingSelfManagedCall(
+                                    context = appContext,
+                                    callId = ringingIncoming.id,
+                                    callerName = callerName,
+                                    isVideo = false,
+                                    isInstantVoice = true
+                                )
                                 withTimeoutOrNull(350L) {
                                     _isAppInForeground.first { it }
                                 }
@@ -944,20 +996,23 @@ class SecureChatSessionCoordinator(
             }
         }
 
-        // 3. Missed call notifications (only for real fresh calls that rang on this device and were not answered)
+        // 3. Missed call notifications (for fresh incoming calls that were not answered or dismissed)
         val persistedNotifiedCalls = loadNotifiedCallIds(uid)
         calls.filter {
             val ageMs = nowMs - (it.createdAt?.toDate()?.time ?: nowMs)
+            val wasTrackedOrFresh = activeIncomingRingingCallIds.remove(it.id) ||
+                !autoAcceptedCallIds.contains(it.id)
             it.calleeUid == uid &&
                 it.status == "MISSED" &&
                 ageMs in 0L..60_000L &&
-                activeIncomingRingingCallIds.remove(it.id) &&
+                wasTrackedOrFresh &&
                 !locallyDismissedCallIds.contains(it.id) &&
                 !persistedNotifiedCalls.contains("missed_${it.id}") &&
                 notifiedCallIds.add("missed_${it.id}")
         }.forEach { missed ->
             persistedNotifiedCalls.add("missed_${missed.id}")
             saveNotifiedCallIds(uid, persistedNotifiedCalls)
+            TelecomCallHelper.endCall(missed.id, localDisconnect = false)
             notificationHelper.cancelCallNotification(missed.id)
             val peerName = resolvePeerDisplayName(missed.callerUid)
             if (settings?.callNotificationsEnabled != false && !_isAppInForeground.value) {
@@ -1175,6 +1230,41 @@ class SecureChatSessionCoordinator(
         call: CallSession,
         peer: PublicProfile?
     ) {
+        val peerName = peer?.displayName ?: "Trusted Contact"
+        val inForeground = _isAppInForeground.value
+        val hasTelecomSession = TelecomCallHelper.isCallActiveInTelecom(call.id)
+        val fgsStarted = CallForegroundService.startAndAwaitRunning(
+            context = appContext,
+            callId = call.id,
+            peerName = peerName,
+            isVideo = false,
+            isInstantVoice = true
+        )
+
+        // On Android 11+, if we're in the background AND CallForegroundService could not actually promote to foreground
+        // (even if Telecom registered), avoid connecting a silently-muted call; fall back to ringing incoming call notification.
+        if (!inForeground && !fgsStarted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Log.w(TAG, "Background mic/FGS unavailable for instant call ${call.id} (telecom=$hasTelecomSession); falling back to incoming ring")
+            TelecomCallHelper.endCall(call.id, localDisconnect = false)
+            notificationHelper.cancelCallNotification(call.id)
+            activeIncomingRingingCallIds.add(call.id)
+            _incomingCall.value = CallHistoryItem(
+                call = call,
+                peerProfile = peer,
+                isOutgoing = false,
+                timestampMillis = call.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            )
+            callTonePlayer.startIncomingRingtone()
+            if (notifiedCallIds.add(call.id)) {
+                notificationHelper.showIncomingCallNotification(
+                    callId = call.id,
+                    callerName = peerName,
+                    isVideo = false
+                )
+            }
+            return
+        }
+
         cleanupActiveCallResources()
         _incomingCall.value = null
 
@@ -1233,6 +1323,7 @@ class SecureChatSessionCoordinator(
 
         repository.acceptCallSession(call.id, answerSdp)
             .onSuccess {
+                TelecomCallHelper.markCallActive(call.id)
                 _activeCall.update { current ->
                     current?.copy(
                         call = call.copy(status = "ACTIVE", answerSdp = answerSdp),
@@ -1241,11 +1332,11 @@ class SecureChatSessionCoordinator(
                 }
                 startWebRtcSignalingObservers(uid, call.id, isCaller = false)
                 startCallTimer()
-                if (_isAppInForeground.value) {
+                if (!fgsStarted || !CallForegroundService.isServiceRunning) {
                     CallForegroundService.start(
                         context = appContext,
                         callId = call.id,
-                        peerName = peer?.displayName ?: "Contact",
+                        peerName = peerName,
                         isVideo = false,
                         isInstantVoice = true
                     )
@@ -1362,6 +1453,7 @@ class SecureChatSessionCoordinator(
 
     suspend fun declineCallById(callId: String) {
         callTonePlayer.stopAll()
+        TelecomCallHelper.endCall(callId, localDisconnect = true)
         notificationHelper.cancelCallNotification(callId)
         locallyDismissedCallIds.add(callId)
         activeIncomingRingingCallIds.remove(callId)
@@ -1377,6 +1469,7 @@ class SecureChatSessionCoordinator(
             endActiveCall()
         } else {
             callTonePlayer.stopAll()
+            TelecomCallHelper.endCall(callId, localDisconnect = true)
             notificationHelper.cancelCallNotification(callId)
             locallyDismissedCallIds.add(callId)
             activeIncomingRingingCallIds.remove(callId)
@@ -1530,6 +1623,7 @@ class SecureChatSessionCoordinator(
         webRtcManager.endSession()
         CallForegroundService.stop(appContext)
         if (currentCallId != null) {
+            TelecomCallHelper.endCall(currentCallId, localDisconnect = true)
             notificationHelper.cancelCallNotification(currentCallId)
         }
     }
