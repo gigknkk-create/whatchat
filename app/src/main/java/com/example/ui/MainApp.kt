@@ -664,6 +664,7 @@ private fun AuthenticatedSecureChatHost(
                                                 canStartInstantVoice = canStartInstantVoiceWithPeer,
                                                 showBackButton = false,
                                                 onBack = viewModel::closeConversation,
+                                                onResyncSecurity = { viewModel.resyncChatSecurity(selectedConversation.conversation.id, peerUid) },
                                                 onSendMessage = { txt, reply ->
                                                     viewModel.sendMessage(selectedConversation.conversation.id, peerUid, txt, reply)
                                                 },
@@ -795,6 +796,7 @@ private fun AuthenticatedSecureChatHost(
                                             canStartInstantVoice = canStartInstantVoiceWithPeer,
                                             showBackButton = true,
                                             onBack = viewModel::closeConversation,
+                                            onResyncSecurity = { viewModel.resyncChatSecurity(targetConv.conversation.id, peerUid) },
                                             onSendMessage = { txt, reply ->
                                                 viewModel.sendMessage(targetConv.conversation.id, peerUid, txt, reply)
                                             },

@@ -277,7 +277,9 @@ class E2eeProtocolEngine(
         val plaintextBytes = serializePayload(payload).toByteArray(Charsets.UTF_8)
         val (ciphertext, iv) = CryptoPrimitives.aesGcmEncrypt(messageKey, plaintextBytes, aad)
 
-        val ephemeralForHeader = if (session.isInitiatorPendingFirstReply) session.initialEphemeralPubKey else null
+        val ephemeralForHeader = if (session.isInitiatorPendingFirstReply || session.receiveMessageNumber == 0) {
+            session.initialEphemeralPubKey
+        } else null
         val opkIdForHeader = if (session.isInitiatorPendingFirstReply) session.initialUsedOpkId else null
 
         saveSession(myUid, session)
@@ -549,6 +551,14 @@ class E2eeProtocolEngine(
                 map.remove("${conversationId}__self_rx")
             }
             vault.writeJson(myUid, SESSIONS_KEY_NAME, sessions)
+        }
+    }
+
+    fun resetAllSessions(myUid: String) {
+        synchronized(engineLock) {
+            parsedSessionsCache[myUid]?.clear()
+            sessionsRootCache[myUid] = JSONObject()
+            vault.writeJson(myUid, SESSIONS_KEY_NAME, JSONObject())
         }
     }
 

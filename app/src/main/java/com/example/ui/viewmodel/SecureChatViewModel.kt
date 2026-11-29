@@ -1063,6 +1063,19 @@ class SecureChatViewModel(
         }
     }
 
+    fun resyncChatSecurity(conversationId: String, peerUid: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            incrementalCache.clear()
+            showSnackbar("Resynchronizing encryption keys...")
+            val result = repository.resyncChatSecurity(conversationId, peerUid)
+            if (result.isSuccess) {
+                showSnackbar("Chat security keys successfully resynchronized!")
+            } else {
+                showSnackbar("Failed to resync: ${result.exceptionOrNull()?.message ?: "Unknown error"}")
+            }
+        }
+    }
+
     fun inspectSafetyNumber(peerUid: String, peerName: String, peerUsername: String) {
         viewModelScope.launch {
             val bundle: PublicKeyBundle? = repository.getPublicKeyBundle(peerUid).getOrNull()

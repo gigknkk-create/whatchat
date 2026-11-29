@@ -484,6 +484,12 @@ class SecureChatSessionCoordinator(
                 val identity = runCatching { repository.e2ee.getOrCreateLocalIdentity(uid) }.getOrNull()
                 _localIdentity.value = identity
                 if (identity != null) {
+                    val prefs = appContext.getSharedPreferences("whatchat_crypto_migration", Context.MODE_PRIVATE)
+                    if (!prefs.getBoolean("migrated_v15_3dh_clean", false)) {
+                        Log.i(TAG, "Migrating crypto sessions to clean 3-DH...")
+                        repository.e2ee.resetAllSessions(uid)
+                        prefs.edit().putBoolean("migrated_v15_3dh_clean", true).apply()
+                    }
                     runCatching { repository.ensureLocalKeysPublished() }.onFailure { e ->
                         Log.w(TAG, "Failed to publish public keys on session start: ${e.message}")
                     }

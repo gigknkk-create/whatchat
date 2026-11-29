@@ -886,6 +886,23 @@ class SecureChatRepository(
         }
     }
 
+    fun clearPeerBundleCache(uid: String) {
+        peerBundleCache.remove(uid)
+    }
+
+    suspend fun resyncChatSecurity(conversationId: String, peerUid: String): Result<String> = withContext(Dispatchers.IO) {
+        val myUid = requireUserId()
+        e2ee.resetSession(myUid, conversationId)
+        clearPeerBundleCache(peerUid)
+        ensureLocalKeysPublished()
+        sendEncryptedMessage(
+            conversationId = conversationId,
+            peerUid = peerUid,
+            payload = MessagePayload(text = "🔄 E2EE Security Keys Resynchronized"),
+            messageKind = "TEXT"
+        )
+    }
+
     private suspend fun claimOneTimePreKey(peerUid: String, myUid: String): Pair<String, String>? {
         return try {
             val snap = db.collection("public_keys").document(peerUid)

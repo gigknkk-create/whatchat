@@ -195,6 +195,7 @@ fun ConversationScreen(
     onToggleBlock: () -> Unit,
     onReportUser: (String) -> Unit,
     onSetDisappearingMessages: (Long) -> Unit = {},
+    onResyncSecurity: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (showBackButton) {
@@ -282,7 +283,8 @@ fun ConversationScreen(
             onToggleBlock = onToggleBlock,
             onShowReportDialog = { showReportDialog = true },
             disappearingSeconds = disappearingSeconds,
-            onOpenDisappearingDialog = { showDisappearingDialog = true }
+            onOpenDisappearingDialog = { showDisappearingDialog = true },
+            onResyncSecurity = onResyncSecurity
         )
 
         MessageListPane(
@@ -299,6 +301,7 @@ fun ConversationScreen(
             onReplyMessage = { msg -> replyTarget = msg },
             onDeleteMessage = onDeleteMessage,
             onOpenDisappearingDialog = { showDisappearingDialog = true },
+            onResyncSecurity = onResyncSecurity,
             onLoadAttachment = onLoadAttachment,
             onViewFullImage = onViewFullImage,
             onDownloadAttachment = onDownloadAttachment,
@@ -536,7 +539,8 @@ private fun ChatHeader(
     onToggleBlock: () -> Unit,
     onShowReportDialog: () -> Unit,
     disappearingSeconds: Long = 0L,
-    onOpenDisappearingDialog: () -> Unit = {}
+    onOpenDisappearingDialog: () -> Unit = {},
+    onResyncSecurity: () -> Unit = {}
 ) {
     var showOverflowMenu by remember { mutableStateOf(false) }
 
@@ -727,6 +731,16 @@ private fun ChatHeader(
                     )
                     if (!isSelfNotes) {
                         DropdownMenuItem(
+                            text = { Text("Resync encryption keys") },
+                            leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = MaterialTheme.colorScheme.primary) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onResyncSecurity()
+                            }
+                        )
+                    }
+                    if (!isSelfNotes) {
+                        DropdownMenuItem(
                             text = { Text(if (isBlocked) "Unblock" else "Block") },
                             leadingIcon = { Icon(Icons.Filled.Block, null) },
                             onClick = {
@@ -785,6 +799,7 @@ private fun MessageListPane(
     onReplyMessage: (DecryptedMessage) -> Unit,
     onDeleteMessage: (String) -> Unit = {},
     onOpenDisappearingDialog: () -> Unit = {},
+    onResyncSecurity: () -> Unit = {},
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
     onDownloadAttachment: (AttachmentMeta) -> Unit,
@@ -978,6 +993,7 @@ private fun MessageListPane(
                             downloadProgress = msg.attachment?.let { downloadingAttachmentIds[it.attachmentId] },
                             onLongPress = { if (!msg.deleted) onLongPressMessage(msg) },
                             onReply = { onReplyMessage(msg) },
+                            onResyncSecurity = onResyncSecurity,
                             onLoadAttachment = onLoadAttachment,
                             onViewFullImage = onViewFullImage,
                             onDownloadAttachment = onDownloadAttachment
@@ -1292,6 +1308,7 @@ private fun MessageBubbleItem(
     downloadProgress: Float?,
     onLongPress: () -> Unit,
     onReply: () -> Unit,
+    onResyncSecurity: () -> Unit = {},
     onLoadAttachment: (AttachmentMeta) -> Unit,
     onViewFullImage: (AttachmentMeta, ByteArray) -> Unit,
     onDownloadAttachment: (AttachmentMeta) -> Unit
@@ -1596,6 +1613,35 @@ private fun MessageBubbleItem(
                         fontStyle = if (message.deleted) FontStyle.Italic else FontStyle.Normal,
                         color = textColor
                     )
+                }
+
+                if (!message.decryptedSuccessfully || message.text.contains("mismatch", ignoreCase = true) || message.text.contains("Unable to decrypt", ignoreCase = true)) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.85f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                            .clickable { onResyncSecurity() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Resync",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Keys out of sync · Tap to Resync Security",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(3.dp))
