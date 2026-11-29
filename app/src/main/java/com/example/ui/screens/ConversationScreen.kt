@@ -225,13 +225,6 @@ fun ConversationScreen(
         conversationItem.conversation.disappearingSeconds,
         conversationItem.preference.disappearingSeconds
     )
-    var prevDisappearingSeconds by remember(conversationId) { mutableLongStateOf(disappearingSeconds) }
-    LaunchedEffect(disappearingSeconds) {
-        if (prevDisappearingSeconds > 0L && disappearingSeconds == 0L) {
-            onClearHistory()
-        }
-        prevDisappearingSeconds = disappearingSeconds
-    }
     var replyTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editTarget by remember(conversationId) { mutableStateOf<DecryptedMessage?>(null) }
     var editSeedVersion by remember(conversationId) { mutableIntStateOf(0) }
@@ -837,8 +830,7 @@ private fun MessageListPane(
         cachedMessages = messagesState.data
     }
     val messages = if (messagesState is UiState.Success) messagesState.data else cachedMessages
-    val scrolledOffIds = remember(conversationId, disappearingSeconds) { androidx.compose.runtime.mutableStateListOf<String>() }
-    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds, nowMs.longValue, scrolledOffIds.size) {
+    val filteredMessages = remember(messages, inChatQuery, showInChatSearch, disappearingSeconds, nowMs.longValue) {
         val base = if (!showInChatSearch || inChatQuery.isBlank()) messages
         else {
             val q = inChatQuery.trim().lowercase()
@@ -850,9 +842,9 @@ private fun MessageListPane(
         if (disappearingSeconds > 0L) {
             val ttlMs = disappearingSeconds * 1000L
             base.filter { msg ->
-                if (msg.deleted || scrolledOffIds.contains(msg.id)) {
+                if (msg.deleted || !msg.isDisappearing) {
                     false
-                } else if (msg.status == "READ") {
+                } else if (msg.status == "READ" && disappearingSeconds in 1..86400) {
                     val baseline = msg.readAtMillis ?: msg.timestampMillis
                     val elapsed = nowMs.longValue - baseline
                     elapsed < ttlMs
@@ -861,7 +853,9 @@ private fun MessageListPane(
                 }
             }
         } else {
-            base
+            base.filter { msg ->
+                !msg.deleted && !msg.isDisappearing
+            }
         }
     }
 
@@ -870,19 +864,11 @@ private fun MessageListPane(
     }
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialLastIdx)
 
-    LaunchedEffect(listState.firstVisibleItemIndex, disappearingSeconds) {
-        if (disappearingSeconds > 0L && filteredMessages.isNotEmpty()) {
-            val offset = if (disappearingSeconds > 0L) 1 else 0
-            val firstVisibleMsgIndex = (listState.firstVisibleItemIndex - offset).coerceAtLeast(0)
-            if (firstVisibleMsgIndex > 0) {
-                for (i in 0 until firstVisibleMsgIndex) {
-                    if (i < filteredMessages.size) {
-                        val id = filteredMessages[i].id
-                        if (!scrolledOffIds.contains(id)) {
-                            scrolledOffIds.add(id)
-                        }
-                    }
-                }
+    LaunchedEffect(isPeerTyping) {
+        if (isPeerTyping && stickToBottom) {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total > 0) {
+                listState.animateScrollToItem(total - 1)
             }
         }
     }
@@ -958,10 +944,11 @@ private fun MessageListPane(
                         .fillMaxSize()
                         .onSizeChanged { newSize ->
                             val newH = newSize.height
-                            if (prevViewportHeight > 0 && newH < prevViewportHeight && filteredMessages.isNotEmpty()) {
+                            if (prevViewportHeight > 0 && newH < prevViewportHeight) {
                                 if (stickToBottom) {
+                                    val targetIdx = (listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
                                     scrollScope.launch {
-                                        listState.scrollToItem(filteredMessages.lastIndex, 100_000)
+                                        listState.scrollToItem(targetIdx, 100_000)
                                     }
                                 }
                             }
@@ -1004,11 +991,36 @@ private fun MessageListPane(
                                         else -> "${disappearingSeconds / 60}m"
                                     }
                                     Text(
-                                        text = "⏱️ Disappearing messages are on. Messages vanish $durationLabel after being read.",
+                                        text = "⏱️ Vanish Mode on • Messages disappear when turned off, or $durationLabel after read.",
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
+                            }
+                        }
+                    }
+
+                    if (disappearingSeconds > 0L && filteredMessages.isEmpty()) {
+                        item(key = "vanish_mode_empty_hint") {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp, horizontal = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(
+                                    text = "💬 You're in Vanish Mode",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "Messages sent here vanish when vanish mode is turned off. Your original messages will return when turned off.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
                             }
                         }
                     }
@@ -1038,7 +1050,7 @@ private fun MessageListPane(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, top = 2.dp, bottom = 4.dp),
+                                    .padding(start = 16.dp, top = 8.dp, bottom = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(

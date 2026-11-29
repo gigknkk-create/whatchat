@@ -457,7 +457,8 @@ class SecureChatViewModel(
                             chainIndex = enc.chainIndex,
                             decryptedSuccessfully = ok && !payload.text.startsWith("🔒") && !payload.text.startsWith("Unable to decrypt"),
                             readAtMillis = readAtMs,
-                            timestampMillis = ts
+                            timestampMillis = ts,
+                            isDisappearing = payload.isDisappearing
                         ).also { item ->
                             if (item.decryptedSuccessfully) {
                                 incrementalCache[enc.id] = sig to item
@@ -555,7 +556,7 @@ class SecureChatViewModel(
                         val ttlMs = seconds * 1000L
                         val expired = state.data.filter { msg ->
                             if (msg.deleted) true
-                            else if (msg.status == "READ") {
+                            else if (msg.isDisappearing && msg.status == "READ") {
                                 val baseline = msg.readAtMillis ?: msg.timestampMillis
                                 (now - baseline) >= ttlMs
                             } else false
@@ -688,6 +689,9 @@ class SecureChatViewModel(
             lastTypingSentState = false
         }
 
+        val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == conversationId }
+        val isDisappearing = maxOf(convItem?.conversation?.disappearingSeconds ?: 0L, convItem?.preference?.disappearingSeconds ?: 0L) > 0L
+
         val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(18)}"
         val optimistic = DecryptedMessage(
             id = msgId,
@@ -707,7 +711,8 @@ class SecureChatViewModel(
             messageNumber = 0,
             chainIndex = 0,
             decryptedSuccessfully = true,
-            timestampMillis = System.currentTimeMillis()
+            timestampMillis = System.currentTimeMillis(),
+            isDisappearing = isDisappearing
         )
         _pendingMessages.update { map ->
             val current = map[conversationId].orEmpty()
@@ -727,7 +732,8 @@ class SecureChatViewModel(
             val payload = MessagePayload(
                 text = trimmed,
                 replyToMessageId = replyTo?.id,
-                replyToPreview = replyTo?.text?.take(80)
+                replyToPreview = replyTo?.text?.take(80),
+                isDisappearing = isDisappearing
             )
             repository.sendEncryptedMessage(
                 conversationId = conversationId,
@@ -773,7 +779,17 @@ class SecureChatViewModel(
             repository.setDisappearingMessages(conversationId, durationSeconds)
                 .onSuccess {
                     if (durationSeconds == 0L) {
-                        clearChatHistory(conversationId)
+                        repository.upsertChatPreference(conversationId, clearedAtMillis = 0L, disappearingSeconds = 0L)
+                        val currentList = (_activeMessages.value as? UiState.Success)?.data ?: emptyList()
+                        val disappearingMsgs = currentList.filter { it.isDisappearing }
+                        disappearingMsgs.forEach { msg ->
+                            if (msg.senderUid == currentUserId) {
+                                repository.deleteEncryptedMessage(conversationId, msg.id)
+                            }
+                        }
+                        val remaining = currentList.filter { !it.isDisappearing }
+                        _activeMessages.value = UiState.Success(remaining)
+                        coordinator.localCache?.saveMessages(currentUserId, conversationId, remaining)
                     }
                     val label = when (durationSeconds) {
                         0L -> "Disappearing messages off"
@@ -872,7 +888,9 @@ class SecureChatViewModel(
                 return@launch
             }
             _decryptedMediaCache.update { it + (meta.attachmentId to prepared.bytes) }
-            val payload = MessagePayload(text = caption.trim(), attachment = meta)
+            val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == conversationId }
+            val isDisappearing = maxOf(convItem?.conversation?.disappearingSeconds ?: 0L, convItem?.preference?.disappearingSeconds ?: 0L) > 0L
+            val payload = MessagePayload(text = caption.trim(), attachment = meta, isDisappearing = isDisappearing)
             repository.sendEncryptedMessage(conversationId, peerUid, payload, "IMAGE")
                 .onFailure { showSnackbar(it.message ?: "Failed to send encrypted photo") }
             _uploadProgress.value = null
@@ -895,7 +913,9 @@ class SecureChatViewModel(
                 return@launch
             }
             _decryptedMediaCache.update { it + (meta.attachmentId to prepared.bytes) }
-            val payload = MessagePayload(text = prepared.fileName, attachment = meta)
+            val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == conversationId }
+            val isDisappearing = maxOf(convItem?.conversation?.disappearingSeconds ?: 0L, convItem?.preference?.disappearingSeconds ?: 0L) > 0L
+            val payload = MessagePayload(text = prepared.fileName, attachment = meta, isDisappearing = isDisappearing)
             repository.sendEncryptedMessage(conversationId, peerUid, payload, "FILE")
                 .onFailure { showSnackbar(it.message ?: "Failed to send encrypted file") }
             _uploadProgress.value = null
@@ -917,7 +937,9 @@ class SecureChatViewModel(
                 val localFile = com.example.media.VoiceNoteManager.getLocalVoiceFile(context, meta.attachmentId)
                 java.io.FileOutputStream(localFile).use { it.write(prepared.bytes) }
             }
-            val payload = MessagePayload(text = "🎤 Voice Note", attachment = meta)
+            val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == conversationId }
+            val isDisappearing = maxOf(convItem?.conversation?.disappearingSeconds ?: 0L, convItem?.preference?.disappearingSeconds ?: 0L) > 0L
+            val payload = MessagePayload(text = "🎤 Voice Note", attachment = meta, isDisappearing = isDisappearing)
             repository.sendEncryptedMessage(conversationId, peerUid, payload, "AUDIO")
                 .onFailure { showSnackbar(it.message ?: "Failed to send voice note") }
             _uploadProgress.value = null

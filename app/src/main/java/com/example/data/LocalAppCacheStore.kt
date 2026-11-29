@@ -253,7 +253,8 @@ class LocalAppCacheStore(
                     chainIndex = o.optInt("chainIndex", 0),
                     decryptedSuccessfully = o.optBoolean("decryptedSuccessfully", true),
                     readAtMillis = o.optLong("readAtMillis", 0L).takeIf { it > 0L },
-                    timestampMillis = o.optLong("timestampMillis", 0L)
+                    timestampMillis = o.optLong("timestampMillis", 0L),
+                    isDisappearing = o.optBoolean("isDisappearing", false)
                 )
             )
         }
@@ -285,6 +286,7 @@ class LocalAppCacheStore(
                 .put("decryptedSuccessfully", m.decryptedSuccessfully)
                 .put("readAtMillis", m.readAtMillis ?: 0L)
                 .put("timestampMillis", m.timestampMillis)
+                .put("isDisappearing", m.isDisappearing)
             m.attachment?.let { a ->
                 obj.put(
                     "attachment",
