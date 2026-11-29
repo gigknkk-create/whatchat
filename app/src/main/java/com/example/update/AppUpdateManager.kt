@@ -102,7 +102,39 @@ object AppUpdateManager {
         }
     }
 
+    fun isInstalledFromGooglePlay(context: Context): Boolean {
+        return try {
+            val installer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.packageManager.getInstallSourceInfo(context.packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getInstallerPackageName(context.packageName)
+            }
+            installer == "com.android.vending"
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun downloadAndInstall(context: Context, info: AppUpdateInfo) {
+        if (isInstalledFromGooglePlay(context)) {
+            val playIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${context.packageName}")).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(playIntent)
+                _status.value = UpdateStatus.Idle
+                return
+            } catch (_: Exception) {
+                val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(webIntent)
+                _status.value = UpdateStatus.Idle
+                return
+            }
+        }
+
         if (_status.value is UpdateStatus.Downloading) return
         _status.value = UpdateStatus.Downloading(info, 0f)
 

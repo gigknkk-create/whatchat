@@ -46,25 +46,28 @@ jobs:
       - name: Grant Execute Permission to Gradlew
         run: chmod +x gradlew
 
-      - name: Build Release APK
+      - name: Build Release APK & AAB Bundle
         env:
           KEYSTORE_PATH: ${{ github.workspace }}/debug.keystore
           STORE_PASSWORD: android
           KEY_PASSWORD: android
           KEY_ALIAS: androiddebugkey
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+        run: ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
 
-      - name: Copy & Rename APK
+      - name: Copy & Rename Artifacts
         run: |
           mkdir -p build-output
           cp app/build/outputs/apk/release/app-release.apk build-output/whatchat-v1.0.11.apk
           sha256sum build-output/whatchat-v1.0.11.apk > build-output/whatchat-v1.0.11.apk.sha256
-          echo "Built APK successfully: $(ls -lh build-output/whatchat-v1.0.11.apk)"
+          cp app/build/outputs/bundle/release/app-release.aab build-output/whatchat-v1.0.11.aab
+          sha256sum build-output/whatchat-v1.0.11.aab > build-output/whatchat-v1.0.11.aab.sha256
+          echo "Built APK & AAB successfully:"
+          ls -lh build-output/
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: whatchat-apk
+          name: whatchat-artifacts
           path: build-output/
 
       - name: Publish GitHub Release
@@ -82,14 +85,19 @@ jobs:
             - **Direct Inline Reply (RemoteInput):** Reply to incoming messages directly from the notification shade without having to launch or switch into the app.
             - **Instant "Mark as Read" Action:** Mark messages read with a single tap directly on the notification card, updating unread counters and sync states immediately.
             - **WhatsApp Emerald Theme Integration & Badges:** Heads-up notifications use emerald accents and native notification number badges for total parity with WhatsApp and Telegram.
+            - **Google Play & Direct APK Dual-Route Compatibility:** App automatically detects installation source and routes Play Store installs to Google Play for zero signature mismatches, while serving verified in-app APK updates for sideloaded users.
+            - **Android App Bundle (.aab):** Release includes `whatchat-v1.0.11.aab` signed with the matching keystore for direct upload to Google Play Console Internal Testing track.
 
-            **SHA256 Checksum:**
+            **SHA256 Checksums:**
             ```
-            $(cat build-output/whatchat-v1.0.11.apk.sha256)
+            APK: $(cat build-output/whatchat-v1.0.11.apk.sha256)
+            AAB: $(cat build-output/whatchat-v1.0.11.aab.sha256)
             ```
           files: |
             build-output/whatchat-v1.0.11.apk
             build-output/whatchat-v1.0.11.apk.sha256
+            build-output/whatchat-v1.0.11.aab
+            build-output/whatchat-v1.0.11.aab.sha256
           draft: false
           prerelease: false
         env:
