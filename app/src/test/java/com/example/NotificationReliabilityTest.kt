@@ -115,4 +115,32 @@ class NotificationReliabilityTest {
         assertTrue(BootAndPackageReceiver.SUPPORTED_ACTIONS.contains("com.htc.intent.action.QUICKBOOT_POWERON"))
         assertTrue(BootAndPackageReceiver.SUPPORTED_ACTIONS.contains("android.intent.action.QUICKBOOT_POWERON"))
     }
+
+    @Test
+    fun `summary notification silences itself and sendTestNotification posts when permitted`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appShadow = Shadows.shadowOf(context as Application)
+        appShadow.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+
+        val helper = SecureNotificationHelper(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        helper.showNewMessageNotification(
+            conversationId = "conv_group_test",
+            senderName = "Test User",
+            decryptedPreview = "Hello",
+            showPreview = true
+        )
+
+        val summary = nm.activeNotifications.first {
+            it.id == SecureNotificationHelper.SUMMARY_NOTIFICATION_ID
+        }.notification
+        assertEquals(
+            Notification.GROUP_ALERT_CHILDREN,
+            summary.groupAlertBehavior
+        )
+
+        assertTrue(helper.sendTestNotification())
+        assertTrue(nm.activeNotifications.any { it.id == SecureNotificationHelper.NOTIFICATION_ID_TEST })
+    }
 }

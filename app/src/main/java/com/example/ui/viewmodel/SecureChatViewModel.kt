@@ -403,13 +403,16 @@ class SecureChatViewModel(
                     val pref = chatPreferences.value[conversationId]
                     val clearedAt = pref?.clearedAtMillis ?: 0L
                     val readReceiptsOn = (userPrivateState.value as? UiState.Success)?.data?.readReceiptsEnabled ?: true
+                    val canMarkReadNow = coordinator.isAppInForeground.value &&
+                        coordinator.visibleConversationId.value == conversationId
                     val unreadToBatch = mutableListOf<String>()
 
                     val decrypted = encryptedList.mapNotNull { enc ->
                         val ts = enc.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                         if (clearedAt > 0L && ts <= clearedAt) return@mapNotNull null
 
-                        if (enc.senderUid != currentUserId &&
+                        if (canMarkReadNow &&
+                            enc.senderUid != currentUserId &&
                             enc.status != "READ" &&
                             readReceiptsOn &&
                             markedReadIds.add(enc.id)

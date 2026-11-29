@@ -38,6 +38,7 @@ class SecureBackgroundService : Service() {
         (applicationContext as? SecureChatApplication)?.let { app ->
             app.sessionCoordinator.onBackgroundServiceStateChanged(true)
             app.sessionCoordinator.ensureListeningForCurrentUser()
+            app.sessionCoordinator.triggerBackgroundNotificationCatchup()
         }
         return START_STICKY
     }

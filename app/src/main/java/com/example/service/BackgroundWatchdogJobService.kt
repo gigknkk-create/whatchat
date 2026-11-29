@@ -11,12 +11,22 @@ import android.util.Log
 import com.example.SecureChatApplication
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /**
- * Persisted JobScheduler watchdog that restores [SecureBackgroundService] and refreshes
- * Firestore listeners after device reboots, network transitions, or OS FGS restrictions.
+ * Persisted JobScheduler watchdog that restores [SecureBackgroundService], refreshes
+ * Firestore listeners, and directly pulls pending message/call notifications even when the OS
+ * blocks background foreground-service promotion after reboot or battery restrictions.
  */
 class BackgroundWatchdogJobService : JobService() {
+
+    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var activeSyncJob: Job? = null
 
     override fun onStartJob(params: JobParameters?): Boolean {
         val currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
@@ -31,11 +41,32 @@ class BackgroundWatchdogJobService : JobService() {
         } else if (app == null) {
             SecureBackgroundService.start(applicationContext)
         }
-        app?.sessionCoordinator?.ensureListeningForCurrentUser(forceRefreshNetwork = true)
-        return false
+
+        val coordinator = app?.sessionCoordinator ?: return false
+        coordinator.ensureListeningForCurrentUser(forceRefreshNetwork = true)
+
+        activeSyncJob?.cancel()
+        activeSyncJob = jobScope.launch {
+            try {
+                coordinator.syncPendingNotificationsOnce()
+            } catch (e: Exception) {
+                Log.w(TAG, "Watchdog notification sync failed: ${e.message}")
+            } finally {
+                jobFinished(params, false)
+            }
+        }
+        return true
     }
 
-    override fun onStopJob(params: JobParameters?): Boolean = false
+    override fun onStopJob(params: JobParameters?): Boolean {
+        activeSyncJob?.cancel()
+        return true
+    }
+
+    override fun onDestroy() {
+        jobScope.cancel()
+        super.onDestroy()
+    }
 
     companion object {
         private const val TAG = "BgWatchdogJob"

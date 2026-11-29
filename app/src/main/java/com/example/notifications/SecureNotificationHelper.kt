@@ -129,6 +129,62 @@ class SecureNotificationHelper(private val context: Context) {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    fun isMessageChannelBlocked(): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+            val channel = nm.getNotificationChannel(CHANNEL_MESSAGES) ?: return false
+            return channel.importance == NotificationManager.IMPORTANCE_NONE
+        }
+        return false
+    }
+
+    fun openNotificationSettings() {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CHANNEL_MESSAGES)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:${context.packageName}")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        runCatching { context.startActivity(intent) }
+    }
+
+    fun sendTestNotification(): Boolean {
+        if (!canPostNotifications() || isMessageChannelBlocked()) return false
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentIntent = PendingIntent.getActivity(
+            context,
+            NOTIFICATION_ID_TEST,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
+            .setContentTitle("WhatChat Test Notification")
+            .setContentText("Notifications & alerts are working properly on this device.")
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setDefaults(NotificationCompat.DEFAULT_ALL)
+            .setColor(0xFF00A884.toInt())
+            .setAutoCancel(true)
+            .setContentIntent(contentIntent)
+            .build()
+        return try {
+            NotificationManagerCompat.from(context).notify(NOTIFICATION_ID_TEST, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     fun buildBackgroundServiceNotification(): Notification {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -140,7 +196,7 @@ class SecureNotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_BACKGROUND_SERVICE)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
             .setContentTitle(context.getString(R.string.bg_service_notification_title))
             .setContentText(context.getString(R.string.bg_service_notification_text))
             .setPriority(NotificationCompat.PRIORITY_MIN)
@@ -193,7 +249,7 @@ class SecureNotificationHelper(private val context: Context) {
         }
 
         return NotificationCompat.Builder(context, CHANNEL_ACTIVE_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
             .setContentTitle(peerName)
             .setContentText(subtitle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -332,7 +388,7 @@ class SecureNotificationHelper(private val context: Context) {
             .build()
 
         val notification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
             .setContentTitle(senderName)
             .setContentText(latestText)
             .setStyle(messagingStyle)
@@ -346,6 +402,7 @@ class SecureNotificationHelper(private val context: Context) {
             .addAction(replyAction)
             .addAction(markReadAction)
             .setGroup(GROUP_MESSAGES)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .build()
 
         try {
@@ -360,13 +417,16 @@ class SecureNotificationHelper(private val context: Context) {
                 "$activeMessageCount unread chats"
             }
             val summaryNotification = NotificationCompat.Builder(context, CHANNEL_MESSAGES)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_whatchat)
                 .setStyle(
                     NotificationCompat.InboxStyle()
                         .setSummaryText(summaryText)
                 )
                 .setGroup(GROUP_MESSAGES)
                 .setGroupSummary(true)
+                .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
                 .setAutoCancel(true)
                 .setColor(0xFF00A884.toInt())
                 .build()
@@ -424,7 +484,7 @@ class SecureNotificationHelper(private val context: Context) {
 
         val subtitle = if (isVideo) "Incoming encrypted video call" else "Incoming encrypted audio call"
         val notification = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
             .setContentTitle(callerName)
             .setContentText(subtitle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -484,7 +544,7 @@ class SecureNotificationHelper(private val context: Context) {
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
             .setContentTitle(callerName)
             .setContentText("Instant voice connected")
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -521,7 +581,7 @@ class SecureNotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_MISSED_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_whatchat)
             .setContentTitle(label)
             .setContentText("From $callerName")
             .setAutoCancel(true)
@@ -598,6 +658,7 @@ class SecureNotificationHelper(private val context: Context) {
 
         const val NOTIFICATION_ID_BG_SERVICE = 101
         const val NOTIFICATION_ID_ONGOING_CALL = 102
+        const val NOTIFICATION_ID_TEST = 103
         const val SUMMARY_NOTIFICATION_ID = 10001
         const val MAX_THREAD_MESSAGES = 6
         const val GROUP_MESSAGES = "com.example.whatchat.MESSAGES"

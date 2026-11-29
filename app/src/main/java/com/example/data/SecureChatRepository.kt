@@ -13,6 +13,9 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -710,6 +713,42 @@ class SecureChatRepository(
         }
     }
 
+    private suspend fun awaitQuery(query: Query, preferServer: Boolean): QuerySnapshot {
+        if (!preferServer) return query.get(Source.DEFAULT).await()
+        return try {
+            query.get(Source.SERVER).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            query.get(Source.DEFAULT).await()
+        }
+    }
+
+    suspend fun getConversationsOnce(
+        uid: String,
+        preferServer: Boolean = true
+    ): Result<List<Conversation>> = withContext(Dispatchers.IO) {
+        val path = "conversations"
+        try {
+            requireUserId()
+            val query = db.collection("conversations")
+                .whereArrayContains("participantUids", uid)
+            val snap = awaitQuery(query, preferServer)
+            val list = snap.toObjects(
+                Conversation::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).also { convs ->
+                convs.forEach { conv -> knownConversations.add("$uid:${conv.id}") }
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeConversations(uid: String): Flow<List<Conversation>> = flow {
         val path = "conversations"
         emitAll(
@@ -945,15 +984,15 @@ class SecureChatRepository(
 
     suspend fun getMessagesForConversation(
         conversationId: String,
-        myUid: String
+        myUid: String,
+        preferServer: Boolean = false
     ): Result<List<EncryptedMessage>> = withContext(Dispatchers.IO) {
         val path = "conversations/$conversationId/messages"
         try {
             requireUserId()
-            val snap = db.collection("conversations").document(conversationId).collection("messages")
+            val query = db.collection("conversations").document(conversationId).collection("messages")
                 .whereArrayContains("participantUids", myUid)
-                .get()
-                .await()
+            val snap = awaitQuery(query, preferServer)
             val sorted = snap.toObjects(
                 EncryptedMessage::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -1296,6 +1335,29 @@ class SecureChatRepository(
     // -------------------------------------------------------------------------
     // Audio & Video Call Signaling + Call History
     // -------------------------------------------------------------------------
+
+    suspend fun getCallsOnce(
+        uid: String,
+        preferServer: Boolean = true
+    ): Result<List<CallSession>> = withContext(Dispatchers.IO) {
+        val path = "calls"
+        try {
+            requireUserId()
+            val query = db.collection("calls")
+                .whereArrayContains("participantUids", uid)
+            val snap = awaitQuery(query, preferServer)
+            val list = snap.toObjects(
+                CallSession::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
 
     fun observeCalls(uid: String): Flow<List<CallSession>> = flow {
         val path = "calls"

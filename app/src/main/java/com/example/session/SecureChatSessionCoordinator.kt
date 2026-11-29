@@ -149,6 +149,7 @@ class SecureChatSessionCoordinator(
     private val locallyDismissedCallIds = ConcurrentHashMap.newKeySet<String>()
     private val autoAcceptedCallIds = ConcurrentHashMap.newKeySet<String>()
     private val cleanedStaleCallIds = ConcurrentHashMap.newKeySet<String>()
+    private val initialSyncedConvIds = ConcurrentHashMap.newKeySet<String>()
 
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -387,11 +388,16 @@ class SecureChatSessionCoordinator(
         presenceHeartbeatJob?.cancel()
         presenceHeartbeatJob = null
 
-        val uid = activeUserUid
+            val uid = activeUserUid
         if (inForeground) {
             _presenceClockMillis.value = System.currentTimeMillis()
             if (uid != null) {
                 SecureBackgroundService.start(appContext)
+                _visibleConversationId.value?.let { visibleConvId ->
+                    scope.launch {
+                        markConversationAsRead(visibleConvId)
+                    }
+                }
                 presenceHeartbeatJob = scope.launch(Dispatchers.IO) {
                     while (isActive) {
                         repository.updatePresence(true)
@@ -450,6 +456,7 @@ class SecureChatSessionCoordinator(
         locallyDismissedCallIds.clear()
         autoAcceptedCallIds.clear()
         cleanedStaleCallIds.clear()
+        initialSyncedConvIds.clear()
 
         activeUserUid = uid
         _currentUserId.value = uid
@@ -705,7 +712,9 @@ class SecureChatSessionCoordinator(
             val senderUid = conv.lastMessageSenderUid
             if (senderUid.isNullOrBlank() || senderUid == uid) return@forEach
 
-            val lastMsgMs = conv.lastMessageAt?.toDate()?.time ?: 0L
+            val lastMsgMs = conv.lastMessageAt?.toDate()?.time
+                ?: conv.updatedAt?.toDate()?.time
+                ?: 0L
             if (lastMsgMs <= 0L) return@forEach
 
             val isVisible = _isAppInForeground.value && _visibleConversationId.value == conv.id
@@ -714,11 +723,75 @@ class SecureChatSessionCoordinator(
                 return@forEach
             }
 
-            if (lastMsgMs > getLastSyncedMessageTs(uid, conv.id)) {
+            val isFirstSyncInSession = initialSyncedConvIds.add(conv.id)
+            if (lastMsgMs > getLastSyncedMessageTs(uid, conv.id) || isFirstSyncInSession) {
                 scope.launch(Dispatchers.IO) {
-                    syncUnreadMessagesForConversation(uid, conv.id, peerUid, lastMsgMs)
+                    syncUnreadMessagesForConversation(
+                        uid = uid,
+                        conversationId = conv.id,
+                        peerUid = peerUid,
+                        latestConvTs = lastMsgMs,
+                        forceCheck = isFirstSyncInSession
+                    )
                 }
             }
+        }
+    }
+
+    suspend fun syncPendingNotificationsOnce() {
+        val uid = activeUserUid ?: auth.currentUser?.uid ?: return
+        runWithShortWakeLock("WatchdogSync") {
+            repository.refreshNetworkConnection()
+            withTimeoutOrNull(2_000L) {
+                _userPrivateState.first { it is UiState.Success }
+            }
+            val convs = repository.getConversationsOnce(uid, preferServer = true).getOrNull()
+            convs?.forEach { conv ->
+                val peerUid = conv.participantUids.firstOrNull { it != uid } ?: uid
+                if (peerUid != uid) fetchPeerProfileIfNeeded(peerUid)
+                val senderUid = conv.lastMessageSenderUid
+                if (senderUid.isNullOrBlank() || senderUid == uid) return@forEach
+
+                val lastMsgMs = conv.lastMessageAt?.toDate()?.time
+                    ?: conv.updatedAt?.toDate()?.time
+                    ?: System.currentTimeMillis()
+                val isVisible = _isAppInForeground.value && _visibleConversationId.value == conv.id
+                if (!isVisible) {
+                    syncUnreadMessagesForConversation(
+                        uid = uid,
+                        conversationId = conv.id,
+                        peerUid = peerUid,
+                        latestConvTs = lastMsgMs,
+                        forceCheck = true
+                    )
+                }
+            }
+
+            withTimeoutOrNull(2_000L) {
+                _trustedLoaded.first { it }
+                _blockedLoaded.first { it }
+            }
+            val calls = repository.getCallsOnce(uid, preferServer = true).getOrNull()
+            if (calls != null) {
+                _rawCalls.value = calls
+                processCallSignals(
+                    uid = uid,
+                    input = CallEvaluationInput(
+                        calls = calls,
+                        trustedUids = _trustedCallerUids.value,
+                        blockedList = _blockedUsers.value,
+                        trustedReady = _trustedLoaded.value,
+                        blockedReady = _blockedLoaded.value
+                    )
+                )
+            }
+        }
+    }
+
+    fun triggerBackgroundNotificationCatchup() {
+        if (auth.currentUser == null) return
+        scope.launch(Dispatchers.IO) {
+            syncPendingNotificationsOnce()
         }
     }
 
@@ -726,12 +799,17 @@ class SecureChatSessionCoordinator(
         uid: String,
         conversationId: String,
         peerUid: String,
-        latestConvTs: Long
+        latestConvTs: Long,
+        forceCheck: Boolean = false
     ) {
         val mutex = convSyncMutexes.getOrPut(conversationId) { Mutex() }
         mutex.withLock {
-            if (latestConvTs <= getLastSyncedMessageTs(uid, conversationId)) return
-            val messages = repository.getMessagesForConversation(conversationId, uid).getOrNull() ?: return
+            if (!forceCheck && latestConvTs <= getLastSyncedMessageTs(uid, conversationId)) return
+            val messages = repository.getMessagesForConversation(
+                conversationId = conversationId,
+                myUid = uid,
+                preferServer = true
+            ).getOrNull() ?: return
 
             val pref = _chatPreferences.value[conversationId]
             val clearedAt = pref?.clearedAtMillis ?: 0L
@@ -849,7 +927,19 @@ class SecureChatSessionCoordinator(
                 }
             }
 
-            setLastSyncedMessageTs(uid, conversationId, latestConvTs)
+            val maxIncomingMsgTs = messages
+                .filter { it.senderUid != uid }
+                .mapNotNull { it.createdAt?.toDate()?.time }
+                .maxOrNull() ?: 0L
+            // Only advance watermark up to what we actually verified in messages so stale caches never skip alerts
+            val confirmedWatermark = when {
+                maxIncomingMsgTs >= latestConvTs - 5_000L -> maxOf(latestConvTs, maxIncomingMsgTs)
+                maxIncomingMsgTs > 0L -> maxIncomingMsgTs
+                else -> 0L
+            }
+            if (confirmedWatermark > 0L) {
+                setLastSyncedMessageTs(uid, conversationId, confirmedWatermark)
+            }
         }
     }
 
