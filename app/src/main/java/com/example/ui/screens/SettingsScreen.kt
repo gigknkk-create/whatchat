@@ -154,13 +154,6 @@ fun SettingsScreen(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { /* Result handled silently — OS controls battery state */ }
 
-    val pm = remember(context) { context.getSystemService(Context.POWER_SERVICE) as? PowerManager }
-    val isIgnoringBattery = remember(context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-        } else true
-    }
-
     var showDeleteMessagesDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
