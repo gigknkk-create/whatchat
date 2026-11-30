@@ -129,7 +129,7 @@ fun UserAvatar(
             ) {
                 Icon(
                     imageVector = Icons.Filled.Timer,
-                    contentDescription = "Disappearing messages",
+                    contentDescription = "Vanish Mode",
                     tint = Color.White,
                     modifier = Modifier.size((size.value * 0.24f).coerceIn(9f, 13f).dp)
                 )

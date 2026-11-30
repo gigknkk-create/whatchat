@@ -36,6 +36,18 @@ class SecureChatApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching {
+            if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
+                com.google.firebase.FirebaseApp.initializeApp(
+                    this,
+                    com.google.firebase.FirebaseOptions.Builder()
+                        .setApplicationId("com.aistudio.securechat.qvkmwz")
+                        .setProjectId("gen-lang-client-0385982600")
+                        .setApiKey("dummy-api-key")
+                        .build()
+                )
+            }
+        }
         val databaseId = getString(R.string.firestore_database_id)
         val db = FirebaseFirestore.getInstance(databaseId).apply {
             runCatching {

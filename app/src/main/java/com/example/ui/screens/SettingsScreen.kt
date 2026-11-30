@@ -44,11 +44,15 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.update.AppUpdateManager
@@ -101,8 +105,33 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val canFullScreen = remember(context) {
-        SecureNotificationHelper(context).canUseFullScreenIntent()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val notificationHelper = remember(context) { SecureNotificationHelper(context) }
+    var canFullScreen by remember(notificationHelper) {
+        mutableStateOf(notificationHelper.canUseFullScreenIntent())
+    }
+    var isIgnoringBattery by remember(notificationHelper) {
+        mutableStateOf(notificationHelper.isIgnoringBatteryOptimizations())
+    }
+    var canPostNotifs by remember(notificationHelper) {
+        mutableStateOf(notificationHelper.canPostNotifications())
+    }
+    var channelBlocked by remember(notificationHelper) {
+        mutableStateOf(notificationHelper.isMessageChannelBlocked())
+    }
+    var testNotifResult by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, notificationHelper) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canFullScreen = notificationHelper.canUseFullScreenIntent()
+                isIgnoringBattery = notificationHelper.isIgnoringBatteryOptimizations()
+                canPostNotifs = notificationHelper.canPostNotifications()
+                channelBlocked = notificationHelper.isMessageChannelBlocked()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     var showEditProfileDialog by remember { mutableStateOf(false) }
 
@@ -247,6 +276,62 @@ fun SettingsScreen(
                 checked = userPrivate?.callNotificationsEnabled ?: true,
                 onCheckedChange = { onUpdateSettings(null, null, null, null, null, it, null) }
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (!canPostNotifs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            notificationHelper.openNotificationSettings()
+                        }
+                    }
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("System alert status", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = when {
+                            !canPostNotifs -> "Permission denied · Tap to allow notifications"
+                            channelBlocked -> "Message channel muted/blocked · Tap to open settings"
+                            testNotifResult != null -> testNotifResult!!
+                            else -> "Active · Tap Test to verify banner & sound"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (!canPostNotifs || channelBlocked) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (!canPostNotifs && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else if (channelBlocked) {
+                            notificationHelper.openNotificationSettings()
+                        } else {
+                            val sent = notificationHelper.sendTestNotification()
+                            testNotifResult = if (sent) {
+                                "Test notification sent! Check status bar."
+                            } else {
+                                "Blocked by system settings."
+                            }
+                        }
+                    }
+                ) {
+                    Text(
+                        text = when {
+                            !canPostNotifs -> "Allow"
+                            channelBlocked -> "Fix"
+                            else -> "Test"
+                        }
+                    )
+                }
+            }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
 
@@ -315,14 +400,36 @@ fun SettingsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable {
-                        runCatching {
-                            context.startActivity(
-                                Intent(
-                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                    Uri.parse("package:${context.packageName}")
+                        val launchedDirect = if (!isIgnoringBattery) {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(
+                                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
                                 )
-                            )
+                            }.isSuccess
+                        } else {
+                            false
                         }
+                        if (!launchedDirect) {
+                            val openedList = runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }.isSuccess
+                            if (!openedList) {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(
+                                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                        isIgnoringBattery = notificationHelper.isIgnoringBatteryOptimizations()
                     }
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -331,13 +438,17 @@ fun SettingsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Battery usage", style = MaterialTheme.typography.bodyLarge)
                     Text(
-                        text = "Set to Unrestricted for reliable calls",
+                        text = if (isIgnoringBattery) {
+                            "Unrestricted · Reliable after reboot & instant calls"
+                        } else {
+                            "Optimized · Tap to allow unrestricted background access"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Text(
-                    text = "Open",
+                    text = if (isIgnoringBattery) "Manage" else "Allow",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary
                 )

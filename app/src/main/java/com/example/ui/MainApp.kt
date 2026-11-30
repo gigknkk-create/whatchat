@@ -688,6 +688,9 @@ private fun AuthenticatedSecureChatHost(
                                                 onSendDocument = { uri ->
                                                     viewModel.sendEncryptedDocument(context, selectedConversation.conversation.id, peerUid, uri)
                                                 },
+                                                onSendVoiceNote = { prepared ->
+                                                    viewModel.sendVoiceNote(context, selectedConversation.conversation.id, peerUid, prepared)
+                                                },
                                                 onLoadAttachment = { att ->
                                                     viewModel.loadEncryptedAttachment(selectedConversation.conversation.id, att)
                                                 },
@@ -736,6 +739,9 @@ private fun AuthenticatedSecureChatHost(
                                                 },
                                                 onSetDisappearingMessages = { seconds ->
                                                     viewModel.setDisappearingMessages(selectedConversation.conversation.id, seconds)
+                                                },
+                                                onVanishModeExited = {
+                                                    viewModel.cleanupVanishMessages(selectedConversation.conversation.id)
                                                 }
                                             )
                                         } else {
@@ -820,6 +826,9 @@ private fun AuthenticatedSecureChatHost(
                                             onSendDocument = { uri ->
                                                 viewModel.sendEncryptedDocument(context, targetConv.conversation.id, peerUid, uri)
                                             },
+                                            onSendVoiceNote = { prepared ->
+                                                viewModel.sendVoiceNote(context, targetConv.conversation.id, peerUid, prepared)
+                                            },
                                             onLoadAttachment = { att ->
                                                 viewModel.loadEncryptedAttachment(targetConv.conversation.id, att)
                                             },
@@ -868,6 +877,9 @@ private fun AuthenticatedSecureChatHost(
                                             },
                                             onSetDisappearingMessages = { seconds ->
                                                 viewModel.setDisappearingMessages(targetConv.conversation.id, seconds)
+                                            },
+                                            onVanishModeExited = {
+                                                viewModel.cleanupVanishMessages(targetConv.conversation.id)
                                             },
                                             modifier = Modifier.padding(innerPadding)
                                         )

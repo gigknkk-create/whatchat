@@ -407,13 +407,11 @@ fun DisappearingMessagesDialog(
     onSelectDuration: (Long) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var selectedOption by remember { mutableStateOf(currentDurationSeconds) }
+    var selectedOption by remember { mutableStateOf(if (currentDurationSeconds > 0L) 1L else 0L) }
 
     val options = listOf(
         0L to "Off",
-        120L to "2 minutes (After seen)",
-        86400L to "24 hours",
-        604800L to "7 days"
+        1L to "Vanish Mode"
     )
 
     AlertDialog(
@@ -428,7 +426,7 @@ fun DisappearingMessagesDialog(
         },
         title = {
             Text(
-                text = "Disappearing Messages",
+                text = "Vanish Mode",
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center
             )
@@ -439,7 +437,7 @@ fun DisappearingMessagesDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "When turned on, messages will automatically disappear 2 minutes after being seen, or as soon as they scroll off screen.",
+                    text = "Messages sent in Vanish Mode disappear when turned off, and your original chat returns automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

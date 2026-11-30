@@ -395,7 +395,7 @@ class E2eeProtocolEngine(
         // Replay protection check
         val nonceId = "${message.senderRatchetPubKey.takeLast(24)}#${message.messageNumber}"
         if (session.processedNonces.contains(nonceId)) {
-            return MessagePayload(text = "🔒 Encrypted message (Already processed in previous session)")
+            throw SecurityException("Replay attack detected: duplicate message nonce $nonceId")
         }
 
         var workingSession = copySession(session)
@@ -424,10 +424,10 @@ class E2eeProtocolEngine(
                     recovered
                 } catch (healingError: Exception) {
                     Log.w("E2eeEngine", "Self-healing recovery also failed for msg ${message.id}: ${healingError.message}")
-                    return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+                    return MessagePayload(text = "🔒 Message incompatible. Update WhatChat to view.")
                 }
             } else {
-                return MessagePayload(text = "🔒 Encrypted message (Session key mismatch)")
+                return MessagePayload(text = "🔒 Message incompatible. Update WhatChat to view.")
             }
         }
 
@@ -913,7 +913,7 @@ class E2eeProtocolEngine(
         ciphertextDigest: String,
         payload: MessagePayload
     ) {
-        if (payload.text.startsWith("🔒 Encrypted message") || payload.text.startsWith("Unable to decrypt")) {
+        if (payload.text.startsWith("🔒") || payload.text.startsWith("Unable to decrypt")) {
             return
         }
         val memMap = plaintextMemoryCache.getOrPut(myUid) { HashMap() }
@@ -989,6 +989,8 @@ class E2eeProtocolEngine(
             payload.replyToMessageId?.let { put("replyToMessageId", it) }
             payload.replyToPreview?.let { put("replyToPreview", it) }
             put("forwarded", payload.forwarded)
+            if (payload.isDisappearing) put("isDisappearing", true)
+            if (payload.vanishSessionId > 0L) put("vanishSessionId", payload.vanishSessionId)
             payload.attachment?.let { att ->
                 put("attachment", JSONObject().apply {
                     put("attachmentId", att.attachmentId)
@@ -1023,7 +1025,9 @@ class E2eeProtocolEngine(
             replyToMessageId = obj.optString("replyToMessageId").takeIf { it.isNotEmpty() },
             replyToPreview = obj.optString("replyToPreview").takeIf { it.isNotEmpty() },
             forwarded = obj.optBoolean("forwarded", false),
-            attachment = att
+            attachment = att,
+            isDisappearing = obj.optBoolean("isDisappearing", false),
+            vanishSessionId = obj.optLong("vanishSessionId", 0L)
         )
     }
 

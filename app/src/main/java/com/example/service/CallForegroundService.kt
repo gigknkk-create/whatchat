@@ -14,6 +14,11 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.SecureChatApplication
 import com.example.notifications.SecureNotificationHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Active-call foreground service keeping WebRTC microphone & camera streams uninterrupted
@@ -75,9 +80,13 @@ class CallForegroundService : Service() {
                 notification,
                 fgsType
             )
+            _isRunningFlow.value = true
+            isServiceRunning = true
             START_NOT_STICKY
         } catch (e: SecurityException) {
             Log.w(TAG, "Cannot start call foreground service from current state: ${e.message}")
+            _isRunningFlow.value = false
+            isServiceRunning = false
             stopSelf()
             START_NOT_STICKY
         } catch (e: Exception) {
@@ -88,12 +97,16 @@ class CallForegroundService : Service() {
             } else {
                 Log.w(TAG, "CallForegroundService error: ${e.message}")
             }
+            _isRunningFlow.value = false
+            isServiceRunning = false
             stopSelf()
             START_NOT_STICKY
         }
     }
 
     override fun onDestroy() {
+        _isRunningFlow.value = false
+        isServiceRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
@@ -105,27 +118,53 @@ class CallForegroundService : Service() {
         private const val EXTRA_IS_VIDEO = "is_video"
         private const val EXTRA_IS_INSTANT_VOICE = "is_instant_voice"
 
+        private val _isRunningFlow = MutableStateFlow(false)
+        val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
+
+        @Volatile
+        var isServiceRunning: Boolean = false
+            private set
+
         fun start(
             context: Context,
             callId: String,
             peerName: String,
             isVideo: Boolean,
             isInstantVoice: Boolean
-        ) {
+        ): Boolean {
             val intent = Intent(context, CallForegroundService::class.java).apply {
                 putExtra(EXTRA_CALL_ID, callId)
                 putExtra(EXTRA_PEER_NAME, peerName)
                 putExtra(EXTRA_IS_VIDEO, isVideo)
                 putExtra(EXTRA_IS_INSTANT_VOICE, isInstantVoice)
             }
-            try {
+            return try {
                 ContextCompat.startForegroundService(context, intent)
+                true
             } catch (e: Exception) {
                 Log.w(TAG, "Could not launch CallForegroundService: ${e.message}")
+                false
             }
         }
 
+        suspend fun startAndAwaitRunning(
+            context: Context,
+            callId: String,
+            peerName: String,
+            isVideo: Boolean,
+            isInstantVoice: Boolean,
+            timeoutMs: Long = 700L
+        ): Boolean {
+            if (isServiceRunning) return true
+            if (!start(context, callId, peerName, isVideo, isInstantVoice)) return false
+            return withTimeoutOrNull(timeoutMs) {
+                isRunningFlow.first { it }
+            } == true
+        }
+
         fun stop(context: Context) {
+            _isRunningFlow.value = false
+            isServiceRunning = false
             try {
                 context.stopService(Intent(context, CallForegroundService::class.java))
             } catch (_: Exception) {

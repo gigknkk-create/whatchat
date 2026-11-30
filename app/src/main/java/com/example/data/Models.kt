@@ -25,6 +25,7 @@ data class UserPrivate(
     val messagePreviewEnabled: Boolean = false,
     val callNotificationsEnabled: Boolean = true,
     val themeMode: String = "SYSTEM",
+    val fcmToken: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -255,7 +256,9 @@ data class MessagePayload(
     val replyToMessageId: String? = null,
     val replyToPreview: String? = null,
     val forwarded: Boolean = false,
-    val attachment: AttachmentMeta? = null
+    val attachment: AttachmentMeta? = null,
+    val isDisappearing: Boolean = false,
+    val vanishSessionId: Long = 0L
 )
 
 data class DecryptedMessage(
@@ -277,7 +280,9 @@ data class DecryptedMessage(
     val chainIndex: Int,
     val decryptedSuccessfully: Boolean,
     val readAtMillis: Long? = null,
-    val timestampMillis: Long
+    val timestampMillis: Long,
+    val isDisappearing: Boolean = false,
+    val vanishSessionId: Long = 0L
 )
 
 data class ConversationListItem(

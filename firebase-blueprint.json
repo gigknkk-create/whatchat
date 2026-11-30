@@ -15,6 +15,7 @@
         "messagePreviewEnabled": { "type": "boolean" },
         "callNotificationsEnabled": { "type": "boolean" },
         "themeMode": { "type": "string", "enum": ["SYSTEM", "LIGHT", "DARK"] },
+        "fcmToken": { "type": "string", "description": "FCM device registration token for background push wakeups." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()." }
       },
@@ -121,7 +122,7 @@
     },
     "ChatPreference": {
       "title": "ChatPreference",
-      "description": "Per-user conversation controls (pin, archive, mute, unread count, clear timestamp).",
+      "description": "Per-user conversation controls (pin, archive, mute, unread count, clear timestamp, disappearing timer).",
       "type": "object",
       "properties": {
         "conversationId": { "type": "string" },
@@ -131,6 +132,12 @@
         "hidden": { "type": "boolean" },
         "unreadCount": { "type": "integer" },
         "clearedAtMillis": { "type": "integer" },
+        "disappearingSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 315360000,
+          "description": "Default timer in seconds for disappearing messages in this conversation."
+        },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["conversationId", "pinned", "archived", "muted", "hidden", "unreadCount", "clearedAtMillis", "updatedAt"]
@@ -143,10 +150,16 @@
         "participantUids": { "type": "array" },
         "createdBy": { "type": "string" },
         "lastMessageSenderUid": { "type": "string" },
-        "lastMessageKind": { "type": "string", "enum": ["NONE", "TEXT", "IMAGE", "FILE", "DELETED", "CALL"] },
+        "lastMessageKind": { "type": "string", "enum": ["NONE", "TEXT", "IMAGE", "AUDIO", "FILE", "DELETED", "CALL"] },
         "lastMessageAt": { "type": "string", "format": "date-time" },
         "typingUid": { "type": "string" },
         "typingUpdatedAt": { "type": "string", "format": "date-time" },
+        "disappearingSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 315360000,
+          "description": "Conversation-wide timer in seconds for disappearing messages (0 = disabled)."
+        },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -170,11 +183,12 @@
         "messageNumber": { "type": "integer" },
         "chainIndex": { "type": "integer" },
         "protocolVersion": { "type": "integer" },
-        "messageKind": { "type": "string", "enum": ["TEXT", "IMAGE", "FILE", "DELETED"] },
+        "messageKind": { "type": "string", "enum": ["TEXT", "IMAGE", "AUDIO", "FILE", "DELETED"] },
         "status": { "type": "string", "enum": ["SENT", "DELIVERED", "READ"] },
         "edited": { "type": "boolean" },
         "deleted": { "type": "boolean" },
         "reaction": { "type": "string" },
+        "readAt": { "type": "string", "format": "date-time", "description": "Timestamp when the recipient opened/read the message." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -276,7 +290,11 @@
     },
     "/users/{userId}/chat_prefs/{conversationId}": {
       "schema": { "$ref": "#/entities/ChatPreference" },
-      "description": "Per-user pin, archive, mute, clear, and unread metadata."
+      "description": "Per-user pin, archive, mute, clear, disappearing timer, and unread metadata."
+    },
+    "/users/{userId}/preferences/{conversationId}": {
+      "schema": { "$ref": "#/entities/ChatPreference" },
+      "description": "Per-user conversation controls and disappearing message timer (alias for chat_prefs)."
     },
     "/users/{userId}/trusted_callers/{callerUid}": {
       "schema": { "$ref": "#/entities/TrustedCaller" },

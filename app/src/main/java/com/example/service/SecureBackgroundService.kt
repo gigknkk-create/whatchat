@@ -40,6 +40,7 @@ class SecureBackgroundService : Service() {
         (applicationContext as? SecureChatApplication)?.let { app ->
             app.sessionCoordinator.onBackgroundServiceStateChanged(true)
             app.sessionCoordinator.ensureListeningForCurrentUser()
+            app.sessionCoordinator.triggerBackgroundNotificationCatchup()
         }
         return START_STICKY
     }
@@ -121,6 +122,8 @@ class SecureBackgroundService : Service() {
             } else {
                 Log.w(TAG, "Failed to promote SecureBackgroundService: ${e.message}")
             }
+            BackgroundWatchdogJobService.schedulePeriodic(applicationContext)
+            BackgroundWatchdogJobService.scheduleImmediateRetry(applicationContext)
             stopSelf()
         }
     }
@@ -129,17 +132,24 @@ class SecureBackgroundService : Service() {
         private const val TAG = "SecureBgService"
 
         fun start(context: Context) {
-            if (Firebase.auth.currentUser == null) return
-            val intent = Intent(context.applicationContext, SecureBackgroundService::class.java)
+            val appCtx = context.applicationContext
+            if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) return
+            BackgroundWatchdogJobService.schedulePeriodic(appCtx)
+            // Foreground service notification is disabled so that "WhatChat is Protected"
+            // persistent notification never appears or sticks on user devices.
+            // Push messaging is handled reliably via high-priority FCM (WhatChatMessagingService).
             try {
-                ContextCompat.startForegroundService(context.applicationContext, intent)
-            } catch (e: Exception) {
-                Log.w(TAG, "startForegroundService failed: ${e.message}")
+                (appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                    ?.cancel(SecureNotificationHelper.NOTIFICATION_ID_BG_SERVICE)
+            } catch (_: Exception) {
             }
         }
 
         fun stop(context: Context) {
+            BackgroundWatchdogJobService.cancelAll(context.applicationContext)
             try {
+                (context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager)
+                    ?.cancel(SecureNotificationHelper.NOTIFICATION_ID_BG_SERVICE)
                 context.applicationContext.stopService(
                     Intent(context.applicationContext, SecureBackgroundService::class.java)
                 )

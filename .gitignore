@@ -17,3 +17,6 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+
+functions/node_modules/
+node_modules

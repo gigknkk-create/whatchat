@@ -30,6 +30,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -135,6 +138,7 @@ class SecureChatViewModel(
     val activeMessages: StateFlow<UiState<List<DecryptedMessage>>> = _activeMessages.asStateFlow()
 
     private val _pendingMessages = MutableStateFlow<Map<String, List<DecryptedMessage>>>(emptyMap())
+    private val _optimisticVanishStates = MutableStateFlow<Map<String, Long>>(emptyMap())
 
     private var messagesJob: Job? = null
     private var disappearingSweepJob: Job? = null
@@ -163,14 +167,18 @@ class SecureChatViewModel(
     val conversationItems: StateFlow<UiState<List<ConversationListItem>>> = combine(
         rawConversations,
         chatPreferences,
-        profileCache
-    ) { convState, prefs, profiles ->
+        profileCache,
+        _optimisticVanishStates
+    ) { convState, prefs, profiles, optimisticVanish ->
         when (convState) {
             is UiState.Loading -> UiState.Loading
             is UiState.Error -> UiState.Error(convState.message)
             is UiState.Success -> {
                 val now = System.currentTimeMillis()
-                val items = convState.data.mapNotNull { conv ->
+                val items = convState.data.mapNotNull { rawConv ->
+                    val conv = optimisticVanish[rawConv.id]?.let { ov ->
+                        rawConv.copy(disappearingSeconds = ov)
+                    } ?: rawConv
                     val pref = prefs[conv.id] ?: ChatPreference(conversationId = conv.id)
                     if (pref.hidden) return@mapNotNull null
                     val peerUid = conv.participantUids.firstOrNull { it != currentUserId } ?: currentUserId
@@ -365,6 +373,7 @@ class SecureChatViewModel(
             ?.firstOrNull { it.conversation.id == conversationId }
             ?.conversation?.participantUids?.firstOrNull { it != currentUserId }
 
+        coordinator.markConversationAsReadInMemory(conversationId)
         viewModelScope.launch(Dispatchers.IO) {
             // Let the 240ms slide-in transition finish uninterrupted before background Firestore writes
             delay(260L)
@@ -403,13 +412,16 @@ class SecureChatViewModel(
                     val pref = chatPreferences.value[conversationId]
                     val clearedAt = pref?.clearedAtMillis ?: 0L
                     val readReceiptsOn = (userPrivateState.value as? UiState.Success)?.data?.readReceiptsEnabled ?: true
+                    val canMarkReadNow = coordinator.isAppInForeground.value &&
+                        coordinator.visibleConversationId.value == conversationId
                     val unreadToBatch = mutableListOf<String>()
 
                     val decrypted = encryptedList.mapNotNull { enc ->
                         val ts = enc.createdAt?.toDate()?.time ?: System.currentTimeMillis()
                         if (clearedAt > 0L && ts <= clearedAt) return@mapNotNull null
 
-                        if (enc.senderUid != currentUserId &&
+                        if (canMarkReadNow &&
+                            enc.senderUid != currentUserId &&
                             enc.status != "READ" &&
                             readReceiptsOn &&
                             markedReadIds.add(enc.id)
@@ -451,9 +463,11 @@ class SecureChatViewModel(
                             reaction = enc.reaction?.takeIf { it.isNotEmpty() },
                             messageNumber = enc.messageNumber,
                             chainIndex = enc.chainIndex,
-                            decryptedSuccessfully = ok && !payload.text.startsWith("🔒 Encrypted message") && !payload.text.startsWith("Unable to decrypt"),
+                            decryptedSuccessfully = ok && !payload.text.startsWith("🔒") && !payload.text.startsWith("Unable to decrypt"),
                             readAtMillis = readAtMs,
-                            timestampMillis = ts
+                            timestampMillis = ts,
+                            isDisappearing = payload.isDisappearing,
+                            vanishSessionId = payload.vanishSessionId
                         ).also { item ->
                             if (item.decryptedSuccessfully) {
                                 incrementalCache[enc.id] = sig to item
@@ -468,9 +482,8 @@ class SecureChatViewModel(
                         }
                     }
 
-                    decrypted.lastOrNull()?.let { last ->
+                    decrypted.lastOrNull { !it.isDisappearing && !it.deleted }?.let { last ->
                         val preview = when {
-                            last.deleted -> "Message deleted"
                             last.messageKind == "IMAGE" -> if (last.text.isNotBlank()) "Photo: ${last.text}" else "Encrypted photo"
                             last.messageKind == "FILE" -> "File: ${last.attachment?.fileName ?: "Document"}"
                             else -> last.text
@@ -538,27 +551,7 @@ class SecureChatViewModel(
         }
 
         disappearingSweepJob?.cancel()
-        disappearingSweepJob = viewModelScope.launch(Dispatchers.IO) {
-            while (isActive) {
-                delay(10_000L)
-                val activeConvId = _selectedConversationId.value ?: break
-                val state = _activeMessages.value
-                if (state is UiState.Success) {
-                    val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == activeConvId }
-                    val seconds = maxOf(convItem?.conversation?.disappearingSeconds ?: 0L, convItem?.preference?.disappearingSeconds ?: 0L)
-                    if (seconds > 0L) {
-                        val now = System.currentTimeMillis()
-                        val ttlMs = seconds * 1000L
-                        val expired = state.data.filter { msg ->
-                            !msg.deleted && msg.status == "READ" && msg.readAtMillis != null && (now - msg.readAtMillis) >= ttlMs
-                        }
-                        expired.forEach { exp ->
-                            repository.deleteEncryptedMessage(activeConvId, exp.id)
-                        }
-                    }
-                }
-            }
-        }
+        disappearingSweepJob = null
     }
 
     fun openSelfNotes() {
@@ -678,6 +671,9 @@ class SecureChatViewModel(
             lastTypingSentState = false
         }
 
+        val vanishSessionId = activeVanishSessionId(conversationId)
+        val isDisappearing = vanishSessionId > 0L
+
         val msgId = "msg_${UUID.randomUUID().toString().replace("-", "").take(18)}"
         val optimistic = DecryptedMessage(
             id = msgId,
@@ -697,7 +693,9 @@ class SecureChatViewModel(
             messageNumber = 0,
             chainIndex = 0,
             decryptedSuccessfully = true,
-            timestampMillis = System.currentTimeMillis()
+            timestampMillis = System.currentTimeMillis(),
+            isDisappearing = isDisappearing,
+            vanishSessionId = vanishSessionId
         )
         _pendingMessages.update { map ->
             val current = map[conversationId].orEmpty()
@@ -717,7 +715,9 @@ class SecureChatViewModel(
             val payload = MessagePayload(
                 text = trimmed,
                 replyToMessageId = replyTo?.id,
-                replyToPreview = replyTo?.text?.take(80)
+                replyToPreview = replyTo?.text?.take(80),
+                isDisappearing = isDisappearing,
+                vanishSessionId = vanishSessionId
             )
             repository.sendEncryptedMessage(
                 conversationId = conversationId,
@@ -743,7 +743,9 @@ class SecureChatViewModel(
                 replyToMessageId = original.replyToMessageId,
                 replyToPreview = original.replyToPreview,
                 forwarded = original.forwarded,
-                attachment = original.attachment
+                attachment = original.attachment,
+                isDisappearing = original.isDisappearing,
+                vanishSessionId = original.vanishSessionId
             )
             repository.editEncryptedMessage(conversationId, peerUid, original.id, newText, existingPayload)
                 .onSuccess { showSnackbar("Message updated") }
@@ -758,21 +760,74 @@ class SecureChatViewModel(
         }
     }
 
+    private fun activeVanishSessionId(conversationId: String): Long {
+        val override = _optimisticVanishStates.value[conversationId]
+        if (override != null) return override
+        val convItem = (conversationItems.value as? UiState.Success)?.data?.find { it.conversation.id == conversationId }
+        return (convItem?.conversation?.disappearingSeconds ?: 0L).coerceAtLeast(0L)
+    }
+
+    fun cleanupVanishMessages(conversationId: String) {
+        val currentList = (_activeMessages.value as? UiState.Success)?.data ?: return
+        val ownVanishMsgs = currentList.filter { it.isDisappearing && !it.deleted && it.senderUid == currentUserId }
+        if (ownVanishMsgs.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            cleanupVanishListInBackground(conversationId, ownVanishMsgs)
+        }
+    }
+
+    private suspend fun cleanupVanishListInBackground(conversationId: String, msgs: List<DecryptedMessage>) {
+        if (msgs.isEmpty()) return
+        runCatching {
+            coroutineScope {
+                msgs.map { msg ->
+                    async { repository.deleteEncryptedMessage(conversationId, msg.id) }
+                }.awaitAll()
+            }
+        }
+    }
+
     fun setDisappearingMessages(conversationId: String, durationSeconds: Long) {
-        viewModelScope.launch {
-            repository.setDisappearingMessages(conversationId, durationSeconds)
-                .onSuccess {
-                    val label = when (durationSeconds) {
-                        0L -> "Disappearing messages off"
-                        120L -> "Messages disappear 2 min after seen"
-                        86400L -> "Messages disappear after 24 hours"
-                        else -> "Messages disappear after 7 days"
+        val targetValue = if (durationSeconds > 0L) {
+            kotlin.random.Random.nextInt(1, 300_000_000).toLong()
+        } else {
+            0L
+        }
+        _optimisticVanishStates.update { it + (conversationId to targetValue) }
+        val cleanupList = if (targetValue == 0L) {
+            (_activeMessages.value as? UiState.Success)?.data
+                ?.filter { it.isDisappearing && !it.deleted && it.senderUid == currentUserId }
+                .orEmpty()
+        } else {
+            emptyList()
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val hadClearedAt = (chatPreferences.value[conversationId]?.clearedAtMillis ?: 0L) > 0L
+            val result = repository.setDisappearingMessages(conversationId, targetValue)
+            if (result.isSuccess) {
+                if (targetValue == 0L) {
+                    if (hadClearedAt) {
+                        repository.upsertChatPreference(conversationId, clearedAtMillis = 0L, disappearingSeconds = 0L)
                     }
-                    showSnackbar(label)
+                    viewModelScope.launch(Dispatchers.IO) {
+                        cleanupVanishListInBackground(conversationId, cleanupList)
+                    }
                 }
-                .onFailure {
-                    showSnackbar(it.message ?: "Failed to update disappearing messages")
-                }
+                showSnackbar(if (targetValue == 0L) "Vanish mode off" else "Vanish mode on")
+            } else {
+                showSnackbar(result.exceptionOrNull()?.message ?: "Failed to update Vanish mode")
+            }
+            val deadline = System.currentTimeMillis() + 1_500L
+            while (System.currentTimeMillis() < deadline && result.isSuccess) {
+                val currentServer = (rawConversations.value as? UiState.Success)?.data
+                    ?.firstOrNull { it.id == conversationId }?.disappearingSeconds
+                if (currentServer == targetValue) break
+                delay(40L)
+            }
+            _optimisticVanishStates.update { map ->
+                if (map[conversationId] == targetValue) map - conversationId else map
+            }
         }
     }
 
@@ -859,7 +914,8 @@ class SecureChatViewModel(
                 return@launch
             }
             _decryptedMediaCache.update { it + (meta.attachmentId to prepared.bytes) }
-            val payload = MessagePayload(text = caption.trim(), attachment = meta)
+            val vanishSessionId = activeVanishSessionId(conversationId)
+            val payload = MessagePayload(text = caption.trim(), attachment = meta, isDisappearing = vanishSessionId > 0L, vanishSessionId = vanishSessionId)
             repository.sendEncryptedMessage(conversationId, peerUid, payload, "IMAGE")
                 .onFailure { showSnackbar(it.message ?: "Failed to send encrypted photo") }
             _uploadProgress.value = null
@@ -882,9 +938,33 @@ class SecureChatViewModel(
                 return@launch
             }
             _decryptedMediaCache.update { it + (meta.attachmentId to prepared.bytes) }
-            val payload = MessagePayload(text = prepared.fileName, attachment = meta)
+            val vanishSessionId = activeVanishSessionId(conversationId)
+            val payload = MessagePayload(text = prepared.fileName, attachment = meta, isDisappearing = vanishSessionId > 0L, vanishSessionId = vanishSessionId)
             repository.sendEncryptedMessage(conversationId, peerUid, payload, "FILE")
                 .onFailure { showSnackbar(it.message ?: "Failed to send encrypted file") }
+            _uploadProgress.value = null
+        }
+    }
+
+    fun sendVoiceNote(context: Context, conversationId: String, peerUid: String, prepared: com.example.data.PreparedMedia) {
+        viewModelScope.launch {
+            _uploadProgress.value = 0.1f
+            val meta = repository.uploadEncryptedAttachment(conversationId, peerUid, prepared) { p ->
+                _uploadProgress.value = p
+            }.getOrElse {
+                _uploadProgress.value = null
+                showSnackbar(it.message ?: "Voice note upload failed")
+                return@launch
+            }
+            _decryptedMediaCache.update { it + (meta.attachmentId to prepared.bytes) }
+            runCatching {
+                val localFile = com.example.media.VoiceNoteManager.getLocalVoiceFile(context, meta.attachmentId)
+                java.io.FileOutputStream(localFile).use { it.write(prepared.bytes) }
+            }
+            val vanishSessionId = activeVanishSessionId(conversationId)
+            val payload = MessagePayload(text = "🎤 Voice Note", attachment = meta, isDisappearing = vanishSessionId > 0L, vanishSessionId = vanishSessionId)
+            repository.sendEncryptedMessage(conversationId, peerUid, payload, "AUDIO")
+                .onFailure { showSnackbar(it.message ?: "Failed to send voice note") }
             _uploadProgress.value = null
         }
     }

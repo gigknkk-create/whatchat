@@ -13,6 +13,9 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.QuerySnapshot
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -60,6 +63,53 @@ class SecureChatRepository(
 
     suspend fun refreshNetworkConnection() {
         runCatching { db.enableNetwork().await() }
+    }
+
+    // -------------------------------------------------------------------------
+    // FCM Token Management (WhatsApp-style wakeup infrastructure)
+    // -------------------------------------------------------------------------
+
+    /**
+     * Saves the device's FCM registration token to Firestore so Cloud Functions can
+     * send high-priority data messages to wake this device even when the app is killed.
+     * Uses merge=true so only the token field is updated (all other user fields preserved).
+     * Firestore path: users/{uid}  field: fcmToken
+     */
+    suspend fun saveFcmToken(uid: String, token: String): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            if (token.isBlank() || uid.isBlank()) return Result.success(Unit)
+            db.collection("users").document(uid)
+                .update(mapOf("fcmToken" to token, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Fallback: if the user doc doesn't exist yet (race on first login), ignore quietly
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Clears the FCM token from Firestore on logout so stale tokens don't trigger
+     * notifications for the wrong (signed-out) user.
+     */
+    suspend fun clearFcmToken(uid: String): Result<Unit> {
+        val path = "users/$uid"
+        return try {
+            if (uid.isBlank()) return Result.success(Unit)
+            db.collection("users").document(uid)
+                .update(mapOf("fcmToken" to FieldValue.delete(), "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
     }
 
     private fun requireUserId(): String =
@@ -710,6 +760,42 @@ class SecureChatRepository(
         }
     }
 
+    private suspend fun awaitQuery(query: Query, preferServer: Boolean): QuerySnapshot {
+        if (!preferServer) return query.get(Source.DEFAULT).await()
+        return try {
+            query.get(Source.SERVER).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            query.get(Source.DEFAULT).await()
+        }
+    }
+
+    suspend fun getConversationsOnce(
+        uid: String,
+        preferServer: Boolean = true
+    ): Result<List<Conversation>> = withContext(Dispatchers.IO) {
+        val path = "conversations"
+        try {
+            requireUserId()
+            val query = db.collection("conversations")
+                .whereArrayContains("participantUids", uid)
+            val snap = awaitQuery(query, preferServer)
+            val list = snap.toObjects(
+                Conversation::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).also { convs ->
+                convs.forEach { conv -> knownConversations.add("$uid:${conv.id}") }
+            }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeConversations(uid: String): Flow<List<Conversation>> = flow {
         val path = "conversations"
         emitAll(
@@ -814,13 +900,12 @@ class SecureChatRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            upsertChatPreference(conversationId, disappearingSeconds = seconds)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            upsertChatPreference(conversationId, disappearingSeconds = seconds)
-            Result.success(Unit)
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
         }
     }
 
@@ -945,15 +1030,15 @@ class SecureChatRepository(
 
     suspend fun getMessagesForConversation(
         conversationId: String,
-        myUid: String
+        myUid: String,
+        preferServer: Boolean = false
     ): Result<List<EncryptedMessage>> = withContext(Dispatchers.IO) {
         val path = "conversations/$conversationId/messages"
         try {
             requireUserId()
-            val snap = db.collection("conversations").document(conversationId).collection("messages")
+            val query = db.collection("conversations").document(conversationId).collection("messages")
                 .whereArrayContains("participantUids", myUid)
-                .get()
-                .await()
+            val snap = awaitQuery(query, preferServer)
             val sorted = snap.toObjects(
                 EncryptedMessage::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -1296,6 +1381,29 @@ class SecureChatRepository(
     // -------------------------------------------------------------------------
     // Audio & Video Call Signaling + Call History
     // -------------------------------------------------------------------------
+
+    suspend fun getCallsOnce(
+        uid: String,
+        preferServer: Boolean = true
+    ): Result<List<CallSession>> = withContext(Dispatchers.IO) {
+        val path = "calls"
+        try {
+            requireUserId()
+            val query = db.collection("calls")
+                .whereArrayContains("participantUids", uid)
+            val snap = awaitQuery(query, preferServer)
+            val list = snap.toObjects(
+                CallSession::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+            Result.success(list)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            Result.failure(e)
+        }
+    }
 
     fun observeCalls(uid: String): Flow<List<CallSession>> = flow {
         val path = "calls"

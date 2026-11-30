@@ -51,6 +51,7 @@ service cloud.firestore {
       return data.userId == userId &&
              isValidUsername(data.username) &&
              (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 254)) &&
+             (!('fcmToken' in data) || data.fcmToken == null || (data.fcmToken is string && data.fcmToken.size() <= 4096)) &&
              data.readReceiptsEnabled is bool &&
              data.typingIndicatorsEnabled is bool &&
              data.lastSeenVisible is bool &&
@@ -137,6 +138,7 @@ service cloud.firestore {
              data.hidden is bool &&
              data.unreadCount is int && data.unreadCount >= 0 && data.unreadCount <= 100000 &&
              data.clearedAtMillis is int && data.clearedAtMillis >= 0 &&
+             (!('disappearingSeconds' in data) || (data.disappearingSeconds is int && data.disappearingSeconds >= 0 && data.disappearingSeconds <= 315360000)) &&
              isValidTimestamp(data.updatedAt);
     }
 
@@ -154,10 +156,11 @@ service cloud.firestore {
       return isValidParticipantList(data.participantUids) &&
              data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
              (!('lastMessageSenderUid' in data) || data.lastMessageSenderUid == null || (data.lastMessageSenderUid is string && data.lastMessageSenderUid.size() <= 128)) &&
-             data.lastMessageKind in ['NONE', 'TEXT', 'IMAGE', 'FILE', 'DELETED', 'CALL'] &&
+             data.lastMessageKind in ['NONE', 'TEXT', 'IMAGE', 'AUDIO', 'FILE', 'DELETED', 'CALL'] &&
              (!('lastMessageAt' in data) || data.lastMessageAt == null || isValidTimestamp(data.lastMessageAt)) &&
              (!('typingUid' in data) || data.typingUid == null || (data.typingUid is string && data.typingUid.size() <= 128)) &&
              (!('typingUpdatedAt' in data) || data.typingUpdatedAt == null || isValidTimestamp(data.typingUpdatedAt)) &&
+             (!('disappearingSeconds' in data) || (data.disappearingSeconds is int && data.disappearingSeconds >= 0 && data.disappearingSeconds <= 315360000)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -178,11 +181,12 @@ service cloud.firestore {
              data.messageNumber is int && data.messageNumber >= 0 &&
              data.chainIndex is int && data.chainIndex >= 0 &&
              data.protocolVersion is int && data.protocolVersion == 1 &&
-             data.messageKind in ['TEXT', 'IMAGE', 'FILE', 'DELETED'] &&
+             data.messageKind in ['TEXT', 'IMAGE', 'AUDIO', 'FILE', 'DELETED'] &&
              data.status in ['SENT', 'DELIVERED', 'READ'] &&
              data.edited is bool &&
              data.deleted is bool &&
              (!('reaction' in data) || data.reaction == null || (data.reaction is string && data.reaction.size() <= 16)) &&
+             (!('readAt' in data) || data.readAt == null || isValidTimestamp(data.readAt)) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -251,7 +255,7 @@ service cloud.firestore {
                          'callNotificationsEnabled', 'themeMode', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'username', 'email', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
+                         'userId', 'username', 'email', 'fcmToken', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
                          'lastSeenVisible', 'notificationsEnabled', 'messagePreviewEnabled',
                          'callNotificationsEnabled', 'themeMode', 'createdAt', 'updatedAt'
                        ]) &&
@@ -263,7 +267,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'username', 'email', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
+                         'username', 'email', 'fcmToken', 'readReceiptsEnabled', 'typingIndicatorsEnabled',
                          'lastSeenVisible', 'notificationsEnabled', 'messagePreviewEnabled',
                          'callNotificationsEnabled', 'themeMode', 'updatedAt'
                        ]);
@@ -333,7 +337,7 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(blockedUid);
       }
 
-      // Per-User Chat Preferences (pin, archive, mute, hidden, unread, clearedAt)
+      // Per-User Chat Preferences (pin, archive, mute, hidden, unread, clearedAt, disappearingSeconds)
       match /chat_prefs/{conversationId} {
         allow get: if isOwner(userId) && isValidId(conversationId);
         allow list: if isOwner(userId);
@@ -344,7 +348,7 @@ service cloud.firestore {
                            'conversationId', 'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'conversationId', 'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'updatedAt'
+                           'conversationId', 'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'disappearingSeconds', 'updatedAt'
                          ]) &&
                          isValidChatPreference(incoming(), conversationId);
 
@@ -353,7 +357,32 @@ service cloud.firestore {
                          isValidChatPreference(incoming(), conversationId) &&
                          incoming().conversationId == existing().conversationId &&
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'updatedAt'
+                           'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'disappearingSeconds', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(conversationId);
+      }
+
+      match /preferences/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         incoming().keys().hasAll([
+                           'conversationId', 'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'conversationId', 'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'disappearingSeconds', 'updatedAt'
+                         ]) &&
+                         isValidChatPreference(incoming(), conversationId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidChatPreference(incoming(), conversationId) &&
+                         incoming().conversationId == existing().conversationId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'pinned', 'archived', 'muted', 'hidden', 'unreadCount', 'clearedAtMillis', 'disappearingSeconds', 'updatedAt'
                          ]);
 
         allow delete: if isOwner(userId) && isValidId(conversationId);
@@ -510,7 +539,7 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'participantUids', 'createdBy', 'lastMessageSenderUid', 'lastMessageKind',
-                         'lastMessageAt', 'typingUid', 'typingUpdatedAt', 'createdAt', 'updatedAt'
+                         'lastMessageAt', 'typingUid', 'typingUpdatedAt', 'disappearingSeconds', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidConversation(incoming());
 
@@ -521,13 +550,17 @@ service cloud.firestore {
                        incoming().participantUids == existing().participantUids &&
                        incoming().createdBy == existing().createdBy &&
                        incoming().createdAt == existing().createdAt && (
-                         // Action 1: Update last message metadata
+                         // Action 1: Update last message metadata (with optional disappearing timer)
                          incoming().diff(existing()).affectedKeys().hasOnly([
-                           'lastMessageSenderUid', 'lastMessageKind', 'lastMessageAt', 'typingUid', 'typingUpdatedAt', 'updatedAt'
+                           'lastMessageSenderUid', 'lastMessageKind', 'lastMessageAt', 'typingUid', 'typingUpdatedAt', 'disappearingSeconds', 'updatedAt'
                          ]) ||
                          // Action 2: Update typing indicator only
                          incoming().diff(existing()).affectedKeys().hasOnly([
                            'typingUid', 'typingUpdatedAt', 'updatedAt'
+                         ]) ||
+                         // Action 3: Update disappearing timer metadata
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'disappearingSeconds', 'updatedAt'
                          ])
                        );
 
@@ -555,7 +588,7 @@ service cloud.firestore {
                            'ciphertext', 'iv', 'senderRatchetPubKey', 'senderIdentityPubKey',
                            'senderEphemeralPubKey', 'usedOneTimePreKeyId',
                            'messageNumber', 'chainIndex', 'protocolVersion', 'messageKind',
-                           'status', 'edited', 'deleted', 'reaction', 'createdAt', 'updatedAt'
+                           'status', 'edited', 'deleted', 'reaction', 'readAt', 'createdAt', 'updatedAt'
                          ]) &&
                          isValidEncryptedMessage(incoming(), conversationId) &&
                          exists(/databases/$(database)/documents/conversations/$(conversationId));
@@ -579,7 +612,7 @@ service cloud.firestore {
                             ])) ||
                            // Action 2: Participant updates delivery/read status or emoji reaction
                            incoming().diff(existing()).affectedKeys().hasOnly([
-                             'status', 'reaction', 'updatedAt'
+                             'status', 'reaction', 'readAt', 'updatedAt'
                            ])
                          );
 
