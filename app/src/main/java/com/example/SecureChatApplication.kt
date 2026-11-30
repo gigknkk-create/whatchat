@@ -41,7 +41,7 @@ class SecureChatApplication : Application() {
                 com.google.firebase.FirebaseApp.initializeApp(
                     this,
                     com.google.firebase.FirebaseOptions.Builder()
-                        .setApplicationId("com.aistudio.securechat.qvkmwz")
+                        .setApplicationId("com.whatchat.messenge")
                         .setProjectId("gen-lang-client-0385982600")
                         .setApiKey("dummy-api-key")
                         .build()
