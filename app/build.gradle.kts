@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.securechat.qvkmwz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 16
-    versionName = "16.0"
+    versionCode = 17
+    versionName = "16.1"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
