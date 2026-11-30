@@ -52,7 +52,12 @@ class WebRtcCallManager(context: Context) {
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-    private val eglBase: EglBase = EglBase.create()
+    private val eglBase: EglBase by lazy {
+        runCatching { EglBase.create() }.getOrElse {
+            Log.w(TAG, "EglBase.create plain fallback: ${it.message}")
+            EglBase.create(null, EglBase.CONFIG_PLAIN)
+        }
+    }
     val eglBaseContext: EglBase.Context
         get() = eglBase.eglBaseContext
 

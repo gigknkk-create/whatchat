@@ -38,18 +38,23 @@ class SecureChatApplication : Application() {
         super.onCreate()
         runCatching {
             if (com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
-                com.google.firebase.FirebaseApp.initializeApp(
-                    this,
-                    com.google.firebase.FirebaseOptions.Builder()
-                        .setApplicationId("com.gigknkk.whatchat")
-                        .setProjectId("gen-lang-client-0385982600")
-                        .setApiKey("dummy-api-key")
-                        .build()
-                )
+                val options = com.google.firebase.FirebaseOptions.Builder()
+                    .setApplicationId("1:919210977488:android:4e0b3696b20b0ff85816d5")
+                    .setProjectId("gen-lang-client-0385982600")
+                    .setApiKey("AIzaSyCrsLrAuTmhJI8JPUcFta_C57FR_GBU8F0")
+                    .setGcmSenderId("919210977488")
+                    .setStorageBucket("gen-lang-client-0385982600.firebasestorage.app")
+                    .build()
+                com.google.firebase.FirebaseApp.initializeApp(this, options)
             }
         }
         val databaseId = getString(R.string.firestore_database_id)
-        val db = FirebaseFirestore.getInstance(databaseId).apply {
+        val firebaseApp = runCatching { com.google.firebase.FirebaseApp.getInstance() }.getOrNull()
+        val db = if (firebaseApp != null) {
+            FirebaseFirestore.getInstance(firebaseApp, databaseId)
+        } else {
+            FirebaseFirestore.getInstance(databaseId)
+        }.apply {
             runCatching {
                 firestoreSettings = FirebaseFirestoreSettings.Builder()
                     .setLocalCacheSettings(

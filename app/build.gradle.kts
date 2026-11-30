@@ -13,44 +13,28 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.gigknkk.whatchat"
+    applicationId = "com.aistudio.securechat.qvkmwz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "16.1"
+    versionCode = 18
+    versionName = "16.2"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
   signingConfigs {
     create("release") {
-      val customKeystore = file("${rootDir}/whatchat-release.jks")
-      if (customKeystore.exists()) {
-        storeFile = customKeystore
-        storePassword = "whatchat2026"
-        keyAlias = "whatchat"
-        keyPassword = "whatchat2026"
-      } else {
-        val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-        storeFile = file(keystorePath)
-        storePassword = System.getenv("STORE_PASSWORD") ?: "android"
-        keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
-        keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
-      }
+      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      storeFile = file(keystorePath)
+      storePassword = System.getenv("STORE_PASSWORD") ?: "android"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "androiddebugkey"
+      keyPassword = System.getenv("KEY_PASSWORD") ?: "android"
     }
     create("debugConfig") {
-      val customKeystore = file("${rootDir}/whatchat-release.jks")
-      if (customKeystore.exists()) {
-        storeFile = customKeystore
-        storePassword = "whatchat2026"
-        keyAlias = "whatchat"
-        keyPassword = "whatchat2026"
-      } else {
-        storeFile = file("${rootDir}/debug.keystore")
-        storePassword = "android"
-        keyAlias = "androiddebugkey"
-        keyPassword = "android"
-      }
+      storeFile = file("${rootDir}/debug.keystore")
+      storePassword = "android"
+      keyAlias = "androiddebugkey"
+      keyPassword = "android"
     }
   }
 
@@ -81,6 +65,19 @@ android {
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
+  }
+  packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+    resources {
+      excludes += "/META-INF/{AL2.0,LGPL2.1}"
+    }
+  }
+  bundle {
+    language { enableSplit = false }
+    density { enableSplit = true }
+    abi { enableSplit = true }
   }
 }
 

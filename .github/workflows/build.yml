@@ -57,10 +57,10 @@ jobs:
       - name: Copy & Rename Artifacts
         run: |
           mkdir -p build-output
-          cp app/build/outputs/apk/release/app-release.apk build-output/WhatChat-v16.0.apk
-          sha256sum build-output/WhatChat-v16.0.apk > build-output/WhatChat-v16.0.apk.sha256
-          cp app/build/outputs/bundle/release/app-release.aab build-output/whatchat-v16.0.aab
-          sha256sum build-output/whatchat-v16.0.aab > build-output/whatchat-v16.0.aab.sha256
+          cp app/build/outputs/apk/release/app-release.apk build-output/WhatChat-v16.2.apk
+          sha256sum build-output/WhatChat-v16.2.apk > build-output/WhatChat-v16.2.apk.sha256
+          cp app/build/outputs/bundle/release/app-release.aab build-output/whatchat-v16.2.aab
+          sha256sum build-output/whatchat-v16.2.aab > build-output/whatchat-v16.2.aab.sha256
           echo "Built APK & AAB successfully:"
           ls -lh build-output/
 
@@ -74,22 +74,22 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v16.0
-          name: "WhatChat v16.0 — Version-Independent Stable E2EE & Redmi Notification Fix"
+          tag_name: v16.2
+          name: "WhatChat v16.2 — Google Play Store AAB & Startup Crash Fix"
           body: |
-            ### WhatChat v16.0 (versionCode 16) — Version-Independent Stable E2EE & Redmi Notification Fix
+            ### WhatChat v16.2 (versionCode 18) — Google Play Store AAB & Startup Crash Fix
 
-            #### What's New in v16.0:
-            - **Version-Independent Deterministic E2EE Encryption:** Replaced fragile ephemeral ratchets with deterministic ECDH Identity Key shared secrets + AES-256-GCM. Never desynchronizes across app updates, reboots, or future versions.
-            - **Redmi Note 11 Prime 5G & MIUI / HyperOS Notification Reliability:** Added battery optimization exemption handling, AlarmManager service watchdog, and PRIORITY_MAX lockscreen heads-up alerts.
-            - **Removed Resync UI:** Eliminated confusing resync menus and cards since encryption keys are now completely stable and self-sustaining.
-            - **Bulk Server Message Deletion:** Added ability in Settings to delete all messages from server while keeping all contacts and profiles.
-            - **Dual-Format Artifacts:** Includes both `WhatChat-v16.0.apk` for direct download/sideloading and `whatchat-v16.0.aab` for Google Play Console upload.
+            #### What's Fixed in v16.2:
+            - **Google Play Store AAB Compatibility:** Fixed launch crash when installed via Android App Bundle from Google Play. Native libraries are packaged uncompressed and extracted cleanly, eliminating JNI page alignment issues on Android 14/15/16.
+            - **Safe Firebase Initialization:** Restored official Firebase production credentials and explicit initialization provider fallback, eliminating startup auth null pointer exceptions.
+            - **Lazy WebRTC Initialization:** Made EglBase context creation lazy so video call resources do not execute during `Application.onCreate()`.
+            - **Telecom & JobScheduler Safeguards:** Wrapped connection service handling in safe fallbacks for seamless reliability across MIUI, HyperOS, and vanilla Android.
+            - **Package ID & Keystore Alignment:** Restored official `com.aistudio.securechat.qvkmwz` package ID and upload key signing configuration for 100% Play Console verification.
           files: |
-            build-output/WhatChat-v16.0.apk
-            build-output/WhatChat-v16.0.apk.sha256
-            build-output/whatchat-v16.0.aab
-            build-output/whatchat-v16.0.aab.sha256
+            build-output/WhatChat-v16.2.apk
+            build-output/WhatChat-v16.2.apk.sha256
+            build-output/whatchat-v16.2.aab
+            build-output/whatchat-v16.2.aab.sha256
           draft: false
           prerelease: false
         env:
